@@ -15,7 +15,7 @@ Please don't open a public issue for a way to reach someone else's account, chat
 
 ## What it doesn't protect
 
-- **The connection is plain http.** Anyone who can watch the network can read passwords and chats. Use it on a home network you trust or through Tailscale, which encrypts the traffic. Don't use it on public Wi-Fi, and never open its port to the internet. If you know how to run a reverse proxy with https, put Swarm behind one and set `SWARM_HOST=127.0.0.1`.
+- **The connection is plain http.** Anyone who can watch the network can read passwords and chats. Use it on a home network you trust or through Tailscale, which encrypts the traffic. Don't use it on public Wi-Fi, and never open its port to the internet. If you know how to run a reverse proxy with https, put Swarm behind one and set `SWARM_HOST=127.0.0.1`. Make the owner's account before you add the proxy.
 - **The computer itself.** Whoever can read the `data` folder has every chat, and the key that opens the saved API keys is in the same folder. A key in `.env` is plain text. Encrypt the disk if the computer could be stolen.
 - **Plugins have full access.** A plugin can read, change and delete anything your user account can. Only add code you have read.
 - **AI services see what you send.** Free tiers may keep your prompts, train on them or let people review them. Private mode only narrows down which services are used.

@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
@@ -25,7 +26,7 @@ from . import onboarding
 from .config import ROOT, Config, load_env
 from .db import DB, SESSION_DAYS
 from .export import MAKERS, TYPES, CantShow, title_of
-from .orchestrator import Orchestrator
+from .orchestrator import Orchestrator, wrote
 from .providers import Pool, looks_like_key
 from .tools import Tools
 from .tools import clean as clean_text
@@ -129,6 +130,7 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
     tools = Tools()
     boss = Orchestrator(cfg, db, pool, tools)
     tries: dict = defaultdict(deque)
+    counting = threading.Lock()
 
     @asynccontextmanager
     async def life(_):
@@ -150,6 +152,11 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
     async def misunderstood(request: Request, error: RequestValidationError):
         # The standard reply repeats what was sent, which could be a password or a key.
         return JSONResponse({"detail": "The server didn't understand that. Reload the page and try again."}, 422)
+
+    @app.exception_handler(UnicodeEncodeError)
+    @app.exception_handler(OverflowError)
+    async def impossible(request: Request, error: Exception):
+        return JSONResponse({"detail": "That contains something that can't be used here."}, 400)
 
     app.add_middleware(BodyLimit, db=db)
 
@@ -249,16 +256,24 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
     # signing in -------------------------------------------------------------
     @app.post("/api/login")
     def login(request: Request, response: Response, name: str = Body(), password: str = Body()):
-        name, password = clean_text(" ".join(name.split())), clean_text(password[:200])
+        typed, password = clean_text(name.strip()[:200]), clean_text(password[:200])
+        name = " ".join(typed.split())
         spots = [("ip", address(request)), ("name", name.lower()[:60])]
-        if too_many(spots[0], 20) or too_many(spots[1], 8):
-            raise HTTPException(429, "Too many tries. Wait 10 minutes.")
-        token = db.login(name, password)
-        if not token:
+        now = time.monotonic()
+        with counting:  # counted before the password is checked, so a burst of tries can't slip through together
+            if too_many(spots[0], 20) or too_many(spots[1], 8):
+                raise HTTPException(429, "Too many tries. Wait 10 minutes.")
             for spot in spots:
-                tries[spot].append(time.monotonic())
+                tries[spot].append(now)
+        token = db.login(name, password)
+        if not token and typed != name:  # accounts made in the terminal by version 1.0 may contain double spaces
+            token = db.login(typed, password)
+        if not token:
             raise HTTPException(401, "That name or password isn't right.")
-        tries.pop(spots[1], None)
+        with counting:
+            tries.pop(spots[1], None)
+            if now in tries[spots[0]]:
+                tries[spots[0]].remove(now)
         sign_in(request, response, token)
         return {"ok": True}
 
@@ -351,7 +366,7 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
         if private or usual["private"]:  # someone who chose "only the private ones" gets that in every chat they write in
             # Once private, always private: the earlier messages are sent along with each new one.
             db.run("UPDATE chats SET private=1 WHERE id=?", chat_id)
-        db.add_message(chat_id, "user", user["name"], text, {"mode": mode, "challenge": challenge})
+        db.add_message(chat_id, "user", user["name"], text, {"mode": mode, "challenge": challenge, "by": user["id"]})
         boss.start(chat_id, user, text, mode, challenge)
         return {"chat_id": chat_id}
 
@@ -366,7 +381,7 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
             raise HTTPException(400, "There's nothing to try again.")
         if answers_of(user).get("privacy") == "private":
             db.run("UPDATE chats SET private=1 WHERE id=?", chat_id)
-        if rows[-1]["author"] != user["name"]:  # it would run with this person's files, tools and keys
+        if not wrote(user, rows[-1]):  # it would run with this person's files, tools and keys
             raise HTTPException(403, f"Only {rows[-1]['author']} can try this again, because it's their question.")
         was = rows[-1]["detail"]
         if failed:

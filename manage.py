@@ -109,10 +109,11 @@ def setup():
     if db.one("SELECT 1 AS x FROM users WHERE admin=1"):
         print("The owner login already exists.")
         return
-    name = input("Your name for signing in: ").strip()
+    name = " ".join(input("Your name for signing in: ").split())
     while len(name) < 2:
-        name = input("Please type a name: ").strip()
-    db.add_user(name, ask_password(), admin=True)
+        name = " ".join(input("Please type a name: ").split())
+    if db.add_owner(name, ask_password()) is None:
+        sys.exit("Someone just made the owner's account in the browser. Sign in there.")
     print(f"Done. Sign in as {name}.")
 
 

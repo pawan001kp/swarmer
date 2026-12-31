@@ -165,6 +165,12 @@ def fit(messages: list[dict], most: float) -> list[dict]:
     return [*head, *kept, *last]
 
 
+def wrote(user: dict, message: dict) -> bool:
+    """Is this message theirs? Goes by number, because a new person can get a removed person's name."""
+    by = message["detail"].get("by")
+    return by == user["id"] if by is not None else message["author"] == user["name"]
+
+
 class Job:
     """One question being answered. Events are kept, so a phone that disconnects can catch up."""
 
@@ -289,8 +295,8 @@ class Question:
         messages = self.db.messages(job.chat_id) if chat else []
         me = job.user["name"]
         # With other people in the chat, their words must not reach this person's files or notes.
-        self.shared = bool(self.db.members(job.chat_id)) or any(m["role"] == "user" and m["author"] != me for m in messages)
-        said = [m["content"] for m in messages if m["role"] == "user" and m["author"] == me]
+        self.shared = bool(self.db.members(job.chat_id)) or any(m["role"] == "user" and not wrote(job.user, m) for m in messages)
+        said = [m["content"] for m in messages if m["role"] == "user" and wrote(job.user, m)]
         links = set().union(*map(links_in, [*said, job.question]))
         self.ctx = ToolContext(job.user, self.files, self.pool.http, links, self.private)
 
@@ -375,7 +381,7 @@ class Question:
                     else:
                         self.pool.learn(tag, name, False)
                         self.pool.rest(tag, provider if e.whole_provider else "model:" + name, e.wait, str(e))
-            if too_small and not shortened and (attempt == 3 or not waits):
+            if too_small and not shortened and (attempt >= 2 or not waits):
                 # Every model with room for this much is unavailable, so leave out the oldest messages instead.
                 messages, shortened = fit(messages, max(map(self.pool.longest, too_small)) - 1000 * tools), True
                 continue
@@ -511,7 +517,8 @@ class Question:
         # them itself with read_file.
         names = sorted(p.name for p in self.files.iterdir()) if self.files.exists() else []
         asked = self.job.question.lower()
-        if not FILES.search(asked) and not any(n.lower() in asked for n in names):
+        # Never in a shared chat: the others could read them in the answer.
+        if self.shared or (not FILES.search(asked) and not any(n.lower() in asked for n in names)):
             names = []
         # In a shared chat the others could read a note repeated in an answer, so it is left out there.
         extra = onboarding.note_rule(self.setup)
@@ -563,6 +570,7 @@ class Question:
             plan = {"direct": role, "tasks": []}  # an unusable plan never costs the person their answer
         tasks = plan["tasks"]
         if not tasks or (len(tasks) == 1 and tasks[0]["role"] != "coder"):
+            self.loose_ends.clear()  # one model answers the whole question, so no part was left out
             chosen = plan.get("direct") or (tasks[0]["role"] if tasks else None)
             return await self.direct(chosen if isinstance(chosen, str) and chosen in WORK_ROLES else role)
         return await self.swarm(tasks)
