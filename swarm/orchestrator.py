@@ -246,7 +246,7 @@ class Orchestrator:
                 traceback.print_exc()
                 answer, failed = f"Something went wrong inside the server ({type(e).__name__}). Try again.", True
             answer = clean_text(answer)
-            detail = {"tasks": [{k: t.get(k) for k in ("id", "title", "role", "status", "model", "note", "output")} for t in q.tasks],
+            detail = {"tasks": [{k: t.get(k) for k in ("id", "title", "role", "needs", "status", "model", "note", "output")} for t in q.tasks],
                       "models": list(dict.fromkeys(q.models_used)), "calls": q.calls, "private": q.private,
                       "asked": q.asked_back and not failed, "seconds": round(time.monotonic() - begun, 1),
                       "failed": failed} if q else {"failed": True}

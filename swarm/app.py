@@ -5,6 +5,7 @@ import asyncio
 import hmac
 import ipaddress
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -28,6 +29,10 @@ from .orchestrator import Orchestrator
 from .providers import Pool, looks_like_key
 from .tools import Tools
 from .tools import clean as clean_text
+
+# Some Windows computers have .js registered as plain text, and browsers refuse to run that.
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
 
 COOKIE = "swarm_session"
 MAX_FILE = 8_000_000
