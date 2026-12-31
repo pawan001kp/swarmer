@@ -1,0 +1,194 @@
+"""SQLite storage: people, their keys, chats, messages and usage counts."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+from cryptography.fernet import Fernet, InvalidToken
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE NOT NULL,
+  password TEXT NOT NULL, admin INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS keys(
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, provider TEXT NOT NULL, secret BLOB NOT NULL,
+  PRIMARY KEY(user_id, provider));
+CREATE TABLE IF NOT EXISTS chats(
+  id TEXT PRIMARY KEY, owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', summarised_to INTEGER NOT NULL DEFAULT 0,
+  private INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS members(
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(chat_id, user_id));
+CREATE TABLE IF NOT EXISTS messages(
+  id INTEGER PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  role TEXT NOT NULL, author TEXT NOT NULL, content TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '{}', created REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, id);
+CREATE TABLE IF NOT EXISTS usage(
+  day TEXT NOT NULL, key_tag TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+  user_id INTEGER NOT NULL, shared INTEGER NOT NULL, calls INTEGER NOT NULL,
+  PRIMARY KEY(day, key_tag, provider, model, user_id, shared));
+"""
+SESSION_DAYS = 30
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
+    return base64.b64encode(salt).decode() + "$" + base64.b64encode(digest).decode()
+
+
+def check_password(password: str, stored: str) -> bool:
+    salt, digest = (base64.b64decode(x) for x in stored.split("$"))
+    return hmac.compare_digest(digest, hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1))
+
+
+_DUMMY = hash_password("no such person")
+
+
+class DB:
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            self.folder.chmod(0o700)
+        self.lock = threading.RLock()
+        self.con = sqlite3.connect(self.folder / "swarm.db", check_same_thread=False)
+        self.con.row_factory = sqlite3.Row
+        self.con.execute("PRAGMA foreign_keys=ON")
+        self.con.execute("PRAGMA journal_mode=WAL")
+        self.con.executescript(SCHEMA)
+        self.fernet = Fernet(self._secret())
+
+    def _secret(self) -> bytes:
+        path = self.folder / "secret.key"
+        if not path.exists():
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(Fernet.generate_key())
+        return path.read_bytes()
+
+    def run(self, sql: str, *args) -> sqlite3.Cursor:
+        with self.lock, self.con:
+            return self.con.execute(sql, args)
+
+    def all(self, sql: str, *args) -> list[dict]:
+        with self.lock:
+            return [dict(r) for r in self.con.execute(sql, args)]
+
+    def one(self, sql: str, *args) -> dict | None:
+        rows = self.all(sql, *args)
+        return rows[0] if rows else None
+
+    # people -------------------------------------------------------------
+    def add_user(self, name: str, password: str, admin: bool = False) -> int:
+        return self.run("INSERT INTO users(name,password,admin,created) VALUES(?,?,?,?)",
+                        name, hash_password(password), int(admin), time.time()).lastrowid
+
+    def set_password(self, user_id: int, password: str, keep: str | None = None) -> None:
+        self.run("UPDATE users SET password=? WHERE id=?", hash_password(password), user_id)
+        self.run("DELETE FROM sessions WHERE user_id=? AND token IS NOT ?", user_id, self._tag(keep) if keep else None)
+
+    def login(self, name: str, password: str) -> str | None:
+        user = self.one("SELECT * FROM users WHERE name=?", name)
+        # Always do the hashing work, so timing doesn't reveal which names exist.
+        good = check_password(password, user["password"] if user else _DUMMY)
+        if not user or not good:
+            return None
+        token = secrets.token_urlsafe(32)
+        self.run("DELETE FROM sessions WHERE expires<?", time.time())
+        self.run("INSERT INTO sessions VALUES(?,?,?)", self._tag(token), user["id"], time.time() + SESSION_DAYS * 86400)
+        return token
+
+    @staticmethod
+    def _tag(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def session_user(self, token: str | None) -> dict | None:
+        if not token:
+            return None
+        return self.one("SELECT u.id,u.name,u.admin FROM sessions s JOIN users u ON u.id=s.user_id "
+                        "WHERE s.token=? AND s.expires>?", self._tag(token), time.time())
+
+    def logout(self, token: str) -> None:
+        self.run("DELETE FROM sessions WHERE token=?", self._tag(token))
+
+    # personal API keys, encrypted ----------------------------------------
+    def set_key(self, user_id: int, provider: str, secret: str) -> None:
+        if secret:
+            self.run("INSERT OR REPLACE INTO keys VALUES(?,?,?)", user_id, provider, self.fernet.encrypt(secret.encode()))
+        else:
+            self.run("DELETE FROM keys WHERE user_id=? AND provider=?", user_id, provider)
+
+    def get_keys(self, user_id: int) -> dict[str, str]:
+        found = {}
+        for row in self.all("SELECT provider,secret FROM keys WHERE user_id=?", user_id):
+            try:
+                found[row["provider"]] = self.fernet.decrypt(row["secret"]).decode()
+            except InvalidToken:
+                pass  # secret.key was replaced; the person has to enter the key again
+        return found
+
+    # chats ----------------------------------------------------------------
+    def new_chat(self, owner: int, title: str) -> str:
+        chat_id = secrets.token_urlsafe(12)
+        self.run("INSERT INTO chats(id,owner,title,updated) VALUES(?,?,?,?)", chat_id, owner, title, time.time())
+        return chat_id
+
+    def chats(self, user_id: int) -> list[dict]:
+        return self.all(
+            "SELECT c.id,c.title,c.updated,c.private,c.owner=? AS mine,u.name AS owner_name,"
+            "(SELECT COUNT(*) FROM members m WHERE m.chat_id=c.id) AS shared "
+            "FROM chats c JOIN users u ON u.id=c.owner "
+            "WHERE c.owner=? OR c.id IN (SELECT chat_id FROM members WHERE user_id=?) ORDER BY c.updated DESC",
+            user_id, user_id, user_id)
+
+    def chat(self, chat_id: str, user_id: int) -> dict | None:
+        """The chat, only if this person owns it or it is shared with them."""
+        return self.one("SELECT * FROM chats WHERE id=? AND (owner=? OR id IN "
+                        "(SELECT chat_id FROM members WHERE user_id=?))", chat_id, user_id, user_id)
+
+    def members(self, chat_id: str) -> list[str]:
+        return [r["name"] for r in self.all("SELECT u.name FROM members m JOIN users u ON u.id=m.user_id "
+                                            "WHERE m.chat_id=? ORDER BY u.name", chat_id)]
+
+    def add_message(self, chat_id: str, role: str, author: str, content: str, detail: dict | None = None) -> int:
+        now = time.time()
+        cur = self.run("INSERT INTO messages(chat_id,role,author,content,detail,created) VALUES(?,?,?,?,?,?)",
+                       chat_id, role, author, content, json.dumps(detail or {}), now)
+        self.run("UPDATE chats SET updated=? WHERE id=?", now, chat_id)
+        return cur.lastrowid
+
+    def messages(self, chat_id: str, after: int = 0) -> list[dict]:
+        rows = self.all("SELECT id,role,author,content,detail,created FROM messages WHERE chat_id=? AND id>? ORDER BY id",
+                        chat_id, after)
+        for r in rows:
+            r["detail"] = json.loads(r["detail"])
+        return rows
+
+    # usage ----------------------------------------------------------------
+    def count_call(self, day: str, key_tag: str, provider: str, model: str, user_id: int, shared: bool) -> None:
+        self.run("INSERT INTO usage VALUES(?,?,?,?,?,?,1) ON CONFLICT DO UPDATE SET calls=calls+1",
+                 day, key_tag, provider, model, user_id, int(shared))
+
+    def calls(self, day: str, key_tag: str, provider: str, model: str | None = None) -> int:
+        sql = "SELECT COALESCE(SUM(calls),0) AS n FROM usage WHERE day=? AND key_tag=? AND provider=?"
+        args = [day, key_tag, provider]
+        if model:
+            sql, args = sql + " AND model=?", args + [model]
+        return self.one(sql, *args)["n"]
+
+    def shared_calls(self, day: str, user_id: int, provider: str) -> int:
+        """Calls this person made today with the server owner's key for one provider."""
+        return self.one("SELECT COALESCE(SUM(calls),0) AS n FROM usage WHERE day=? AND user_id=? AND provider=? "
+                        "AND shared=1", day, user_id, provider)["n"]

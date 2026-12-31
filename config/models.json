@@ -1,0 +1,64 @@
+{
+  "settings": {
+    "max_tasks": 5,
+    "max_calls_per_question": 14,
+    "check_code": true,
+    "history_messages": 8,
+    "summarise_after": 14,
+    "guest_daily_calls": 30,
+    "tool_rounds": 5
+  },
+
+  "providers": {
+    "google": {"label": "Google AI Studio", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "key_env": "GOOGLE_API_KEY", "parallel": 3, "rpm": 10, "day_resets_in": "America/Los_Angeles"},
+    "groq": {"label": "Groq", "base_url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY", "parallel": 3, "rpm": 10, "private": true},
+    "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY", "parallel": 3, "rpm": 20, "rpd": 50},
+    "nvidia": {"label": "NVIDIA (testing and learning only)", "base_url": "https://integrate.api.nvidia.com/v1", "key_env": "NVIDIA_API_KEY", "parallel": 3, "rpm": 40},
+    "cloudflare": {"label": "Cloudflare Workers AI", "base_url": "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1", "key_env": "CLOUDFLARE_API_KEY", "parallel": 2, "rpm": 60},
+    "zai": {"label": "Z.ai", "base_url": "https://api.z.ai/api/paas/v4", "key_env": "ZAI_API_KEY", "parallel": 1, "rpm": 10},
+    "cohere": {"label": "Cohere (not for commercial use)", "base_url": "https://api.cohere.ai/compatibility/v1", "key_env": "COHERE_API_KEY", "parallel": 2, "rpm": 20, "rpd": 30},
+    "dell": {"label": "This computer (Ollama, offline)", "base_url": "http://127.0.0.1:11434/v1", "key_env": null, "parallel": 1, "rpm": 1000, "timeout": 600, "private": true}
+  },
+
+  "models": {
+    "helium": {"provider": "google", "id": "gemini-helium", "name": "Gemini Helium", "rpd": 20},
+    "hydrogen": {"provider": "google", "id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "rpd": 20},
+    "flash": {"provider": "google", "id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "rpd": 20},
+    "flash-lite": {"provider": "google", "id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite", "rpd": 500},
+    "flash-3.6": {"provider": "google", "id": "gemini-3.6-flash", "name": "Gemini 3.6 Flash", "rpd": 20},
+    "kimi": {"provider": "nvidia", "id": "moonshotai/kimi-k3.1-pro", "name": "Kimi K3.1 Pro"},
+    "glm-flash": {"provider": "nvidia", "id": "z-ai/glm-5.3-flash", "name": "GLM 5.3 Flash"},
+    "minimax": {"provider": "nvidia", "id": "minimaxai/minimax-m3.1-flash", "name": "MiniMax M3.1 Flash"},
+    "glm": {"provider": "openrouter", "id": "z-ai/glm-5.3:free", "name": "GLM 5.3"},
+    "flint": {"provider": "openrouter", "id": "recursive/flint-v1.1:free", "name": "Flint 1.1"},
+    "nemotron": {"provider": "openrouter", "id": "nvidia/nemotron-3-ultra-550b-a55b:free", "name": "Nemotron 3 Ultra"},
+    "gemma": {"provider": "openrouter", "id": "google/gemma-4-31b-it:free", "name": "Gemma 4 31B"},
+    "nemotron-vl": {"provider": "openrouter", "id": "nvidia/nemotron-3.5-super-vl:free", "name": "Nemotron 3.5 Super VL"},
+    "nemotron-fast": {"provider": "openrouter", "id": "nvidia/nemotron-3.5-lightning:free", "name": "Nemotron 3.5 Lightning"},
+    "gemma-26b": {"provider": "openrouter", "id": "google/gemma-4-26b-a4b-it:free", "name": "Gemma 4 26B"},
+    "intellect": {"provider": "openrouter", "id": "prime-intellect/intellect-4:free", "name": "Intellect-4"},
+    "particle": {"provider": "openrouter", "id": "particle-ai/particle-1:free", "name": "Particle-1"},
+    "qwen": {"provider": "groq", "id": "qwen/qwen3.8-27b", "name": "Qwen 3.8 27B", "rpd": 100, "tpm": 8000, "max_tokens": 4000},
+    "gpt-oss": {"provider": "groq", "id": "openai/gpt-oss-120b", "name": "gpt-oss-120b", "rpd": 100, "tpm": 8000, "max_tokens": 4000},
+    "gpt-oss-20b": {"provider": "groq", "id": "openai/gpt-oss-20b", "name": "gpt-oss-20b", "rpd": 100, "tpm": 8000, "max_tokens": 3000},
+    "llama": {"provider": "cloudflare", "id": "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "name": "Llama 3.3 70B", "max_tokens": 2000},
+    "kimi-k2.5": {"provider": "cloudflare", "id": "@cf/moonshotai/kimi-k2.5", "name": "Kimi K2.5", "max_tokens": 4000},
+    "command": {"provider": "cohere", "id": "command-a-plus-05-2026", "name": "Command A+"},
+    "glm-air": {"provider": "zai", "id": "glm-4.7-flash", "name": "GLM-4.7-Flash"},
+    "dell-coder": {"provider": "dell", "id": "qwen2.5-coder:1.5b", "name": "Qwen Coder 1.5B (offline)", "max_tokens": 800, "tools": false}
+  },
+
+  "roles": {
+    "planner": ["flash-lite", "gpt-oss-20b", "glm-flash", "nemotron-fast", "llama", "glm-air"],
+    "easy": ["flash-lite", "gpt-oss-20b", "llama", "gemma", "glm-air", "nemotron-fast", "dell-coder"],
+    "coder": ["kimi", "glm", "glm-flash", "qwen", "flint", "minimax", "kimi-k2.5", "intellect", "flash", "gpt-oss", "dell-coder"],
+    "thinker": ["helium", "hydrogen", "kimi", "glm", "flash", "flash-3.6", "nemotron", "qwen", "gpt-oss"],
+    "writer": ["flash", "glm-flash", "gemma", "flash-lite", "gpt-oss", "llama", "particle"],
+    "document": ["glm", "kimi", "glm-flash", "minimax", "flash", "command", "qwen", "gpt-oss"],
+    "research": ["flash", "glm-flash", "flash-3.6", "flash-lite", "qwen", "command", "minimax", "gpt-oss"],
+    "questioner": ["glm", "kimi", "glm-flash", "hydrogen", "qwen", "gpt-oss"],
+    "checker": ["qwen", "gpt-oss", "glm-flash", "nemotron-vl", "flash", "flash-lite"],
+    "combiner": ["flash-lite", "gpt-oss", "glm-flash", "gemma-26b", "llama", "glm-air"],
+    "private": ["qwen", "gpt-oss", "gpt-oss-20b", "dell-coder"]
+  }
+}
