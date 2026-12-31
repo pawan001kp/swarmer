@@ -11,14 +11,38 @@ from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
 from fpdf import FPDF
 from fpdf.enums import XPos, YPos
+from fpdf.errors import FPDFException
 
 FONTS = Path(__file__).resolve().parent / "fonts"
 TYPES = {"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "pdf": "application/pdf"}
-INLINE = re.compile(r"(`[^`]+`|\*\*.+?\*\*|__.+?__|(?<![\w*])\*[^*\s](?:[^*]*[^*\s])?\*(?![\w*])|\[[^\]]+\]\([^)\s]+\))")
+INLINE = re.compile(r"(`[^`]+`|\*\*.+?\*\*|__.+?__|(?<![\w*])\*[^*\s](?:[^*]*[^*\s])?\*(?![\w*])|\[[^\[\]]+\]\([^)\s]{1,1000}\))")
+RULER = set("|:- \t")
 
 
 class CantShow(Exception):
     pass
+
+
+def heading(line: str) -> tuple[int, str] | None:
+    m = re.match(r"(#{1,6})\s+(.*)", line)
+    if not m:
+        return None
+    text = m[2].strip()
+    bare = text.rstrip("#")  # "## Title ##" is closed by its last marks, but "C#" keeps its own
+    return len(m[1]), text if bare and not bare[-1].isspace() else bare.rstrip()
+
+
+def is_rule(line: str) -> bool:
+    marks = "".join(line.split())
+    return len(marks) >= 3 and marks[0] in "-*_" and not marks.strip(marks[0])
+
+
+def is_table(lines: list[str], i: int) -> bool:
+    """A row, then a line of dashes that also has a bar. A bar followed by a plain --- is not a table."""
+    if i + 1 >= len(lines) or not lines[i].lstrip().startswith("|"):
+        return False
+    under = lines[i + 1].strip()
+    return "-" in under and "|" in under and set(under) <= RULER
 
 
 def blocks(text: str) -> list[tuple]:
@@ -41,19 +65,21 @@ def blocks(text: str) -> list[tuple]:
                 body.append(lines[i])
                 i += 1
             out.append(("code", "\n".join(body)))
-        elif m := re.match(r"(#{1,6})\s+(.*?)\s*#*$", line):
+        elif found := heading(line):
             flush()
-            out.append(("h", (len(m[1]), m[2])))
-        elif re.match(r"\s*([-*_])(\s*\1){2,}\s*$", line):
+            out.append(("h", found))
+        elif is_rule(line):
             flush()
             out.append(("rule", ""))
-        elif line.lstrip().startswith("|") and i + 1 < len(lines) and re.match(r"\s*\|?[\s:|-]*-[\s:|-]*$", lines[i + 1]):
+        elif is_table(lines, i):
             flush()
-            rows = []
-            while i < len(lines) and lines[i].lstrip().startswith("|"):
-                rows.append([c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", lines[i].strip().strip("|"))])
+            rows, start = [], i
+            # The line of dashes, and the rows after a ruler without outer bars, may leave out the first bar.
+            loose = not lines[i + 1].lstrip().startswith("|")
+            while i < len(lines) and (i == start + 1 or lines[i].lstrip().startswith("|") or loose and "|" in lines[i]):
+                if i != start + 1:
+                    rows.append([c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", lines[i].strip().strip("|"))])
                 i += 1
-            del rows[1]
             width = len(rows[0])
             out.append(("table", [(r + [""] * width)[:width] for r in rows]))
             continue
@@ -107,7 +133,7 @@ def title_of(text: str) -> str:
 
 def to_docx(text: str) -> bytes:
     # Control characters are not allowed inside a Word file.
-    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", text)
     doc = Document()
     doc.styles["Normal"].font.name = "Calibri"
     doc.styles["Normal"].font.size = Pt(11)
@@ -223,11 +249,14 @@ def to_pdf(text: str) -> bytes:
             pdf.ln(3)
         elif kind == "table":
             pdf.set_font("body", size=9)
-            with pdf.table(line_height=5.4, padding=1.2, text_align="LEFT") as table:
-                for row in c:
-                    cells = table.row()
-                    for cell in row:
-                        cells.cell(plain(cell))
+            try:
+                with pdf.table(line_height=5.4, padding=1.2, text_align="LEFT") as table:
+                    for row in c:
+                        cells = table.row()
+                        for cell in row:
+                            cells.cell(plain(cell))
+            except (ValueError, FPDFException):
+                raise CantShow("A table in this answer is too big for a PDF page. Download it as Word instead.")
             pdf.ln(3)
         elif kind == "rule":
             pdf.ln(2)

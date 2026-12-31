@@ -41,15 +41,23 @@ def load_env(path: Path) -> None:
 
 def validate(raw: dict) -> dict:
     problems = []
+    if not isinstance(raw, dict) or not all(
+            isinstance(raw.get(part, {}), dict) and all(isinstance(v, kind) for v in raw.get(part, {}).values())
+            for part, kind in (("providers", dict), ("models", dict), ("roles", list), ("settings", object))):
+        raise ConfigError("models.json must have providers, models and roles, written like the ones that came with Swarm.")
     providers, models, roles = raw.get("providers", {}), raw.get("models", {}), raw.get("roles", {})
     for name, p in providers.items():
         if not p.get("base_url"):
             problems.append(f'provider "{name}" needs a base_url')
+        if p.get("signup") and not str(p["signup"]).startswith("https://"):
+            problems.append(f'provider "{name}": signup must start with https://')
     for name, m in models.items():
         if m.get("provider") not in providers:
             problems.append(f'model "{name}" uses unknown provider "{m.get("provider")}"')
         if not m.get("id"):
             problems.append(f'model "{name}" needs an id')
+        if m.get("good_for") not in (None, "speed", "care"):
+            problems.append(f'model "{name}": good_for can be "speed" or "care"')
     for role in REQUIRED_ROLES:
         if not roles.get(role):
             problems.append(f'role "{role}" needs at least one model')
@@ -68,6 +76,7 @@ class Config:
         self._stamp = None
         self._raw: dict = {}
         self.error: str | None = None
+        self.saved_keys = dict  # replaced with DB.shared_keys: keys the owner saved in the browser
         self.refresh()
         if self.error:
             raise ConfigError(self.error)
@@ -83,8 +92,12 @@ class Config:
             self.error = None
         except json.JSONDecodeError as e:
             self.error = f"models.json is not valid JSON (line {e.lineno}): {e.msg}"
+        except UnicodeDecodeError:
+            self.error = "models.json has to be saved as UTF-8 text."
         except (ConfigError, OSError) as e:
             self.error = str(e)
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError) as e:
+            self.error = f"models.json could not be read ({type(e).__name__}). Compare it with the one that came with Swarm."
 
     @property
     def providers(self) -> dict:
@@ -112,8 +125,9 @@ class Config:
         return url.rstrip("/")
 
     def shared_key(self, provider: str) -> str | None:
+        """The owner's key for everyone: saved in Settings, or else from .env. "" when no key is needed."""
         env = self.providers[provider].get("key_env")
-        return os.environ.get(env) if env else ""
+        return (self.saved_keys().get(provider) or os.environ.get(env)) if env else ""
 
     def needs_key(self, provider: str) -> bool:
         return bool(self.providers[provider].get("key_env"))

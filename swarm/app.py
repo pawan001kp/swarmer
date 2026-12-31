@@ -1,36 +1,125 @@
 """The web server: logins, chats, live answers, files, settings."""
 from __future__ import annotations
 
+import asyncio
+import hmac
+import ipaddress
 import json
 import os
 import re
+import secrets
 import sqlite3
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import onboarding
 from .config import ROOT, Config, load_env
 from .db import DB, SESSION_DAYS
 from .export import MAKERS, TYPES, CantShow, title_of
 from .orchestrator import Orchestrator
-from .providers import Pool
+from .providers import Pool, looks_like_key
 from .tools import Tools
+from .tools import clean as clean_text
 
 COOKIE = "swarm_session"
 MAX_FILE = 8_000_000
+MAX_JSON = 1_000_000
+MAX_STRANGER = 20_000  # before signing in there are only names, passwords and codes to send
+RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{n}" for p in ("com", "lpt") for n in range(1, 10))}  # Windows devices
 FILE_TYPES = {".txt", ".md", ".csv", ".json", ".pdf", ".py", ".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".sql", ".java",
               ".c", ".cpp", ".h", ".go", ".rs", ".sh", ".yaml", ".yml", ".xml", ".toml", ".ini", ".log", ".kt", ".php", ".rb"}
+
+
+FORWARDED = ("forwarded", "via", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "cf-connecting-ip")
+CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I/L, which look alike
+
+
+def is_loopback(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host or "")
+    except ValueError:
+        return False
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+
+
+def on_this_computer(request: Request) -> bool:
+    """True only for a browser on the server itself that opened a localhost address.
+
+    The address alone isn't enough. A proxy on this computer also connects from 127.0.0.1, and another website can
+    point its own name at 127.0.0.1, so the page's address and the proxy headers are checked too.
+    """
+    if any(h in request.headers for h in FORWARDED) or request.scope.get("http_version") == "1.0":
+        return False
+    try:
+        pages = [request.url.hostname]
+        if "origin" in request.headers:
+            pages.append(urlsplit(request.headers["origin"]).hostname)
+    except ValueError:  # a malformed address
+        return False
+    return is_loopback(request.client.host if request.client else None) and all(is_loopback(p) for p in pages)
+
+
+class BodyLimit:
+    """Refuses large requests before they are read into memory or written to disk."""
+
+    def __init__(self, app, db: DB):
+        self.app, self.db = app, db
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD"):
+            return await self.app(scope, receive, send)
+        request = Request(scope)
+        if not self.db.session_user(request.cookies.get(COOKIE)):
+            most = MAX_STRANGER
+        else:
+            most = MAX_FILE + 100_000 if scope["path"] == "/api/files" else MAX_JSON
+        refusal = JSONResponse({"detail": "Please sign in."}, 401) if most == MAX_STRANGER else \
+            JSONResponse({"detail": "That's too large to send."}, 413)
+        length = request.headers.get("content-length", "0")
+        if not length.isdigit() or int(length) > most:
+            return await refusal(scope, receive, send)
+        seen, started, refused = 0, False, False
+
+        async def counted():
+            nonlocal seen, refused
+            message = await receive()
+            seen += len(message.get("body", b""))
+            if seen > most:  # a body sent in chunks, without saying how long it is
+                refused = True
+                raise ValueError("request body too large")
+            return message
+
+        async def answer(message):
+            nonlocal started
+            if refused and not started:
+                return  # replaced by the refusal below
+            started = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted, answer)
+        except ValueError:
+            if not refused:
+                raise
+        if refused and not started:
+            await refusal(scope, receive, send)
 
 
 def make_app(data: Path | None = None, http=None) -> FastAPI:
     load_env(ROOT / ".env")
     cfg = Config()
     db = DB(Path(data or os.environ.get("SWARM_DATA") or ROOT / "data"))
+    cfg.saved_keys = db.shared_keys
     pool = Pool(cfg, db, http)
     tools = Tools()
     boss = Orchestrator(cfg, db, pool, tools)
@@ -39,13 +128,25 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
     @asynccontextmanager
     async def life(_):
         yield
-        for job in list(boss.jobs.values()):
-            if job.task:
-                job.task.cancel()
+        tasks = [job.task for job in boss.jobs.values() if job.task and not job.task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=5)  # so they can save what they have
         await pool.http.aclose()
 
     app = FastAPI(title="Swarm", docs_url=None, redoc_url=None, openapi_url=None, lifespan=life)
     app.state.boss, app.state.db = boss, db
+    # Printed in the terminal by manage.py. Another device needs it to create the owner. None once an owner exists.
+    app.state.setup_code = None if db.has_owner() else "-".join(
+        "".join(secrets.choice(CODE_LETTERS) for _ in range(4)) for _ in range(2))
+
+    @app.exception_handler(RequestValidationError)
+    async def misunderstood(request: Request, error: RequestValidationError):
+        # The standard reply repeats what was sent, which could be a password or a key.
+        return JSONResponse({"detail": "The server didn't understand that. Reload the page and try again."}, 422)
+
+    app.add_middleware(BodyLimit, db=db)
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -81,26 +182,79 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
     def check_new_password(password: str) -> str:
         if not isinstance(password, str) or not 8 <= len(password) <= 200:
             raise HTTPException(400, "Use a password of at least 8 characters.")
-        return password
+        return clean_text(password)
+
+    def check_name(name: str) -> str:
+        name = " ".join(name.split())
+        if not re.fullmatch(r"[\w .-]{2,30}", name):
+            raise HTTPException(400, "Use a name of 2 to 30 letters or numbers.")
+        return name
+
+    def too_many(spot: tuple, limit: int, seconds: int = 600) -> bool:
+        now, times = time.monotonic(), tries.get(spot)
+        while times and times[0] < now - seconds:
+            times.popleft()
+        if times is not None and not times:
+            del tries[spot]
+        if len(tries) > 1000:  # made-up names must not pile up
+            for old in [s for s, t in list(tries.items()) if not t or t[-1] < now - 600]:
+                tries.pop(old, None)
+        return len(times or ()) >= limit
+
+    def address(request: Request) -> str:
+        return request.client.host if request.client else "?"
+
+    def sign_in(request: Request, response: Response, token: str) -> None:
+        response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="strict",
+                            secure=request.url.scheme == "https")
+
+    # first start --------------------------------------------------------------
+    @app.get("/api/setup")
+    def setup_state(request: Request):
+        needed = not db.has_owner()
+        return {"needed": needed, "code_required": needed and not on_this_computer(request)}
+
+    @app.post("/api/setup")
+    def setup(request: Request, response: Response, name: str = Body(), password: str = Body(), code: str | None = Body(None)):
+        taken = HTTPException(409, "This server already has an owner. Sign in instead.")
+        if db.has_owner():
+            app.state.setup_code = None  # it may have been made with manage.py while the server was running
+            raise taken
+        if not on_this_computer(request):
+            spot = ("setup", address(request))
+            if too_many(spot, 10):
+                raise HTTPException(429, "Too many tries. Wait 10 minutes.")
+            given = "".join(c for c in (code or "").upper() if c.isalnum())
+            if not given:
+                raise HTTPException(403, "Type the setup code shown in the window where Swarm is running.")
+            if not hmac.compare_digest(given.encode(), (app.state.setup_code or "").replace("-", "").encode()):
+                tries[spot].append(time.monotonic())
+                raise HTTPException(403, "That setup code isn't right. It's shown in the window where Swarm is running.")
+        name, password = check_name(name), check_new_password(password)
+        try:
+            owner = db.add_owner(name, password)
+        except sqlite3.IntegrityError:
+            raise HTTPException(400, "That name is taken.")
+        if owner is None:
+            raise taken
+        app.state.setup_code = None
+        sign_in(request, response, db.new_session(owner))
+        return {"ok": True}
 
     # signing in -------------------------------------------------------------
     @app.post("/api/login")
     def login(request: Request, response: Response, name: str = Body(), password: str = Body()):
-        now = time.monotonic()
-        spots = [("ip", request.client.host if request.client else "?"), ("name", name.lower()[:60])]
-        for spot in spots:
-            while tries[spot] and tries[spot][0] < now - 600:
-                tries[spot].popleft()
-        if len(tries[spots[0]]) >= 20 or len(tries[spots[1]]) >= 8:
+        name, password = clean_text(" ".join(name.split())), clean_text(password[:200])
+        spots = [("ip", address(request)), ("name", name.lower()[:60])]
+        if too_many(spots[0], 20) or too_many(spots[1], 8):
             raise HTTPException(429, "Too many tries. Wait 10 minutes.")
-        token = db.login(name.strip(), password[:200])
+        token = db.login(name, password)
         if not token:
             for spot in spots:
-                tries[spot].append(now)
+                tries[spot].append(time.monotonic())
             raise HTTPException(401, "That name or password isn't right.")
         tries.pop(spots[1], None)
-        response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="strict",
-                            secure=request.url.scheme == "https")
+        sign_in(request, response, token)
         return {"ok": True}
 
     @app.post("/api/logout")
@@ -111,14 +265,47 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
 
     @app.get("/api/me")
     def whoami(user: dict = Depends(me)):
-        return {"name": user["name"], "admin": bool(user["admin"])}
+        return {"name": user["name"], "admin": bool(user["admin"]), "onboarded": db.profile(user["id"]) is not None}
 
     @app.post("/api/password")
     def password(request: Request, old: str = Body(), new: str = Body(), user: dict = Depends(me)):
-        if not db.login(user["name"], old[:200]):
+        if not db.login(user["name"], clean_text(old[:200])):
             raise HTTPException(400, "Your current password isn't right.")
         db.set_password(user["id"], check_new_password(new), keep=request.cookies.get(COOKIE))
         return {"ok": True}
+
+    # the welcome questions ----------------------------------------------------
+    def answers_of(user: dict) -> dict:
+        return onboarding.clean(db.profile(user["id"]))
+
+    def describe(answers: dict) -> dict:
+        return {"answers": answers, "summary": onboarding.summary(answers),
+                "defaults": onboarding.defaults(onboarding.setup(answers))}
+
+    @app.post("/api/onboarding/next")
+    def onboarding_next(answers: dict = Body(embed=True), user: dict = Depends(me)):
+        return onboarding.step(answers)
+
+    @app.post("/api/onboarding/finish")
+    def onboarding_finish(answers: dict = Body({}), skip: bool = Body(False), user: dict = Depends(me)):
+        answers = {} if skip else onboarding.clean(answers)
+        db.set_profile(user["id"], answers)
+        return {"summary": onboarding.summary(answers)}
+
+    @app.get("/api/profile")
+    def profile(user: dict = Depends(me)):
+        return describe(answers_of(user))
+
+    @app.delete("/api/profile")
+    def clear_profile(user: dict = Depends(me)):
+        if db.profile(user["id"]) is not None:  # cleared, but the questions don't pop up again by themselves
+            db.set_profile(user["id"], {})
+        return {"ok": True}
+
+    @app.get("/api/home")
+    def home(user: dict = Depends(me)):
+        setup = onboarding.setup(answers_of(user))
+        return {"suggestions": onboarding.suggestions(setup), "defaults": onboarding.defaults(setup)}
 
     # chats --------------------------------------------------------------------
     @app.get("/api/chats")
@@ -133,9 +320,12 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
                 "messages": db.messages(chat_id), "running": bool(boss.running(chat_id))}
 
     @app.post("/api/ask")
-    async def ask(text: str = Body(), mode: str = Body("auto"), chat_id: str | None = Body(None),
-                  private: bool = Body(False), challenge: bool = Body(False), user: dict = Depends(me)):
-        text = text.strip()
+    async def ask(text: str = Body(), mode: str | None = Body(None), chat_id: str | None = Body(None),
+                  private: bool = Body(False), challenge: bool | None = Body(None), user: dict = Depends(me)):
+        """mode and challenge may be left out: then the person's own defaults decide."""
+        text = clean_text(text).strip()
+        usual = onboarding.defaults(onboarding.setup(answers_of(user)))
+        mode = mode or usual["mode"]
         if not text:
             raise HTTPException(400, "Type a question first.")
         if len(text) > 60000:
@@ -151,7 +341,10 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
         else:
             title = " ".join(text.split())
             chat_id = db.new_chat(user["id"], title[:57] + "..." if len(title) > 60 else title)
-        if private:  # once private, always private: the earlier messages are sent along with each new one
+        if challenge is None:
+            challenge = usual["challenge"] and boss.worth_challenging(chat_id, text)
+        if private or usual["private"]:  # someone who chose "only the private ones" gets that in every chat they write in
+            # Once private, always private: the earlier messages are sent along with each new one.
             db.run("UPDATE chats SET private=1 WHERE id=?", chat_id)
         db.add_message(chat_id, "user", user["name"], text, {"mode": mode, "challenge": challenge})
         boss.start(chat_id, user, text, mode, challenge)
@@ -163,16 +356,21 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
         if boss.running(chat_id):
             raise HTTPException(409, "This chat is still answering.")
         rows = db.messages(chat_id)
-        if rows and rows[-1]["role"] == "assistant" and rows[-1]["detail"].get("failed"):
-            db.run("DELETE FROM messages WHERE id=?", rows.pop()["id"])
+        failed = rows.pop() if rows and rows[-1]["role"] == "assistant" and rows[-1]["detail"].get("failed") else None
         if not rows or rows[-1]["role"] != "user":
             raise HTTPException(400, "There's nothing to try again.")
+        if answers_of(user).get("privacy") == "private":
+            db.run("UPDATE chats SET private=1 WHERE id=?", chat_id)
+        if rows[-1]["author"] != user["name"]:  # it would run with this person's files, tools and keys
+            raise HTTPException(403, f"Only {rows[-1]['author']} can try this again, because it's their question.")
         was = rows[-1]["detail"]
+        if failed:
+            db.run("DELETE FROM messages WHERE id=?", failed["id"])
         boss.start(chat_id, user, rows[-1]["content"], was.get("mode", "auto"), bool(was.get("challenge")))
         return {"chat_id": chat_id}
 
     @app.get("/api/chats/{chat_id}/live")
-    async def live(chat_id: str, start: int = 0, user: dict = Depends(me)):
+    async def live(request: Request, chat_id: str, start: int = 0, user: dict = Depends(me)):
         my_chat(chat_id, user)
         job = boss.jobs.get(chat_id)
 
@@ -180,7 +378,13 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
             if not job:
                 yield json.dumps({"type": "gone"}) + "\n"
                 return
+            checked = time.monotonic()
             async for event in job.follow(start):
+                if time.monotonic() - checked > 1:  # someone may have been removed from the chat meanwhile
+                    checked = time.monotonic()
+                    if not db.session_user(request.cookies.get(COOKIE)) or not db.chat(chat_id, user["id"]):
+                        yield json.dumps({"type": "gone"}) + "\n"
+                        return
                 yield json.dumps(event) + "\n"
 
         return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
@@ -207,7 +411,7 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
     @app.patch("/api/chats/{chat_id}")
     def rename(chat_id: str, title: str = Body(embed=True), user: dict = Depends(me)):
         my_chat(chat_id, user, owner=True)
-        title = " ".join(title.split())[:80]
+        title = " ".join(clean_text(title).split())[:80]
         if not title:
             raise HTTPException(400, "Give the chat a name.")
         db.run("UPDATE chats SET title=? WHERE id=?", title, chat_id)
@@ -261,6 +465,8 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
         name = re.sub(r"[^\w. ()-]", "_", Path((file.filename or "").replace("\\", "/")).name).strip(". ")[-100:]
         if not name or Path(name).suffix.lower() not in FILE_TYPES:
             raise HTTPException(400, "That file type can't be read. Use text, code, CSV or PDF.")
+        if name.split(".")[0].strip().lower() in RESERVED:
+            raise HTTPException(400, "Windows can't store a file with that name. Rename it first.")
         data = await file.read(MAX_FILE + 1)
         if len(data) > MAX_FILE:
             raise HTTPException(400, "Files can be up to 8 MB.")
@@ -282,13 +488,15 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
     @app.get("/api/status")
     def status(user: dict = Depends(me)):
         cfg.refresh()
-        own = db.get_keys(user["id"])
+        own, saved = db.get_keys(user["id"]), db.shared_keys()
         providers, models = [], []
         for name, p in cfg.providers.items():
             shared = bool(cfg.shared_key(name)) and cfg.base_url(name) is not None
             providers.append({"id": name, "label": p.get("label", name), "needs_key": cfg.needs_key(name),
                               "private": bool(p.get("private")), "owner_only": "${" in p["base_url"],
-                              "mine": name in own, "shared": shared, "rpd": p.get("rpd")})
+                              "mine": name in own, "shared": shared, "rpd": p.get("rpd"),
+                              "saved": bool(user["admin"]) and name in saved,  # a shared key that can be removed in Settings
+                              "signup": p.get("signup"), "why": p.get("why"), "recommended": bool(p.get("recommended"))})
         for name, m in cfg.models.items():
             prov = m["provider"]
             key = own.get(prov) if prov in own else cfg.shared_key(prov)
@@ -310,17 +518,54 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
                             for n, p in tools.allowed(user).items()],
                 "plugin_errors": tools.errors if user["admin"] else {}}
 
-    @app.put("/api/keys/{provider}")
-    def set_key(provider: str, key: str = Body(embed=True), user: dict = Depends(me)):
-        if provider not in cfg.providers or not cfg.needs_key(provider):
+    def key_service(provider: str, user: dict) -> None:
+        cfg.refresh()
+        if provider not in cfg.providers:
             raise HTTPException(404, "Unknown service.")
-        if "${" in cfg.providers[provider]["base_url"]:
-            raise HTTPException(400, "This service can only be set up by the owner, in the .env file.")
+        if "${" in cfg.providers[provider]["base_url"] and not user["admin"]:
+            raise HTTPException(400, "Only the owner can set up this service.")
+
+    def tidy_key(key: str) -> str:
         key = key.strip()
-        if key and not re.fullmatch(r"[\x21-\x7e]{10,400}", key):
-            raise HTTPException(400, "That doesn't look like an API key.")
-        db.set_key(user["id"], provider, key)
+        if key and not looks_like_key(key):
+            raise HTTPException(400, "That doesn't look like an API key. Copy the whole key, without spaces.")
+        return key
+
+    @app.put("/api/keys/{provider}")
+    def set_key(provider: str, key: str = Body(), shared: bool = Body(False), user: dict = Depends(me)):
+        """An empty key removes the saved one. The owner has one key per service, shared with everyone or not."""
+        key_service(provider, user)
+        if not cfg.needs_key(provider):
+            raise HTTPException(404, "This service doesn't use a key.")
+        if shared and not user["admin"]:
+            raise HTTPException(403, "Only the owner can share a key.")
+        key = tidy_key(key)
+        if key and cfg.base_url(provider) is None:
+            raise HTTPException(400, "This service also needs its account ID in the .env file. Add it there and restart Swarm first.")
+        db.set_key(user["id"], provider, "" if shared else key)
+        if user["admin"]:
+            db.set_shared_key(provider, key if shared else "")
         return {"ok": True}
+
+    @app.post("/api/keys/{provider}/test")
+    async def test_key(provider: str, key: str = Body("", embed=True), user: dict = Depends(me)):
+        """Tests the given key. An empty one tests the key this person has saved."""
+        key_service(provider, user)
+        key = tidy_key(key)
+        if not cfg.needs_key(provider):
+            key = ""
+        else:
+            key = key or db.get_keys(user["id"]).get(provider) or (cfg.shared_key(provider) if user["admin"] else "") or ""
+            if not key:
+                return {"ok": False, "message": "Paste a key first."}
+        spot = ("test", user["id"])
+        if too_many(spot, 20, 300):
+            raise HTTPException(429, "Too many tests. Wait 5 minutes.")
+        tries[spot].append(time.monotonic())
+        ok, message = await pool.try_key(provider, key, user["id"])
+        if ok:
+            pool.resting.pop((pool.key_tag(key), provider), None)
+        return {"ok": ok, "message": message}
 
     @app.get("/api/people")
     def people(user: dict = Depends(admin)):
@@ -328,9 +573,7 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
 
     @app.post("/api/people")
     def add_person(name: str = Body(), password: str = Body(), user: dict = Depends(admin)):
-        name = " ".join(name.split())
-        if not re.fullmatch(r"[\w .-]{2,30}", name):
-            raise HTTPException(400, "Use a name of 2 to 30 letters or numbers.")
+        name = check_name(name)
         try:
             db.add_user(name, check_new_password(password))
         except sqlite3.IntegrityError:
@@ -344,13 +587,17 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
         for job in list(boss.jobs.values()):
             if job.user["id"] == person_id and job.task:
                 job.task.cancel()
-        db.run("DELETE FROM users WHERE id=?", person_id)
+        left = 0
         gone = db.folder / "files" / str(person_id)
-        if gone.exists():
-            for p in gone.iterdir():
+        for p in list(gone.iterdir()) if gone.exists() else []:
+            try:
                 p.unlink()
+            except OSError:  # open in another program, on Windows
+                left += 1
+        if gone.exists() and not left:
             gone.rmdir()
-        return {"ok": True}
+        db.run("DELETE FROM users WHERE id=?", person_id)
+        return {"ok": True, "note": f"{left} of their files couldn't be deleted. They are in {gone}." if left else None}
 
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 

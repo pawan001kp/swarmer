@@ -12,17 +12,35 @@ PARAMETERS = {"type": "object", "properties": {"expression": {"type": "string", 
 OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
        ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.USub: operator.neg, ast.UAdd: operator.pos}
 NAMES = {"pi": math.pi, "e": math.e}
+MAX_BITS = 13_000  # about 3,900 digits. Bigger whole numbers could keep the whole server busy
+
+
+def rounded(x, *digits):
+    if digits and abs(digits[0]) > 100:
+        raise ValueError("round to at most 100 digits")
+    return round(x, *digits)
+
+
 FUNCS = {"sqrt": math.sqrt, "log": math.log, "log10": math.log10, "sin": math.sin, "cos": math.cos, "tan": math.tan,
-         "round": round, "abs": abs, "min": min, "max": max}
+         "round": rounded, "abs": abs, "min": min, "max": max}
 
 
 def power(a, b):
-    if abs(b) > 1000 or abs(a) > 1e12:
+    # Checked before the sum is done, because Python can't be stopped halfway through one.
+    if type(a) is type(b) is int and a.bit_length() * abs(b) > MAX_BITS:
         raise ValueError("that power is too large")
     return a ** b
 
 
 def work(node):
+    """Every step is kept small, so no sum can take long."""
+    value = step(node)
+    if type(value) is int and value.bit_length() > MAX_BITS:
+        raise ValueError("that number is too large")
+    return value
+
+
+def step(node):
     if isinstance(node, ast.Constant) and type(node.value) in (int, float):
         return node.value
     if isinstance(node, ast.Name) and node.id in NAMES:

@@ -14,6 +14,8 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from .tools import clean as clean_text
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE NOT NULL,
@@ -38,7 +40,20 @@ CREATE TABLE IF NOT EXISTS usage(
   day TEXT NOT NULL, key_tag TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
   user_id INTEGER NOT NULL, shared INTEGER NOT NULL, calls INTEGER NOT NULL,
   PRIMARY KEY(day, key_tag, provider, model, user_id, shared));
+-- Added in version 2. Version 1 databases get these tables when the server starts; nothing old is changed.
+CREATE TABLE IF NOT EXISTS profiles(
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, answers TEXT NOT NULL, updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS shared_keys(provider TEXT PRIMARY KEY, secret BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS health(
+  key_tag TEXT NOT NULL, model TEXT NOT NULL, success REAL NOT NULL, seconds REAL NOT NULL, updated REAL NOT NULL,
+  PRIMARY KEY(key_tag, model));
+-- The number of a removed person is never given to someone new, who would inherit their files and usage.
+CREATE TABLE IF NOT EXISTS removed(user_id INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS remember_removed AFTER DELETE ON users BEGIN INSERT OR IGNORE INTO removed VALUES(old.id); END;
 """
+NEXT_ID = ("(SELECT 1 + MAX((SELECT COALESCE(MAX(id),0) FROM users), (SELECT COALESCE(MAX(user_id),0) FROM removed), "
+           "(SELECT COALESCE(MAX(user_id),0) FROM usage)))")
+VERSION = 2
 SESSION_DAYS = 30
 
 
@@ -68,6 +83,7 @@ class DB:
         self.con.execute("PRAGMA foreign_keys=ON")
         self.con.execute("PRAGMA journal_mode=WAL")
         self.con.executescript(SCHEMA)
+        self.con.execute(f"PRAGMA user_version={VERSION}")
         self.fernet = Fernet(self._secret())
 
     def _secret(self) -> bytes:
@@ -92,8 +108,17 @@ class DB:
 
     # people -------------------------------------------------------------
     def add_user(self, name: str, password: str, admin: bool = False) -> int:
-        return self.run("INSERT INTO users(name,password,admin,created) VALUES(?,?,?,?)",
+        return self.run(f"INSERT INTO users(id,name,password,admin,created) VALUES({NEXT_ID},?,?,?,?)",
                         name, hash_password(password), int(admin), time.time()).lastrowid
+
+    def has_owner(self) -> bool:
+        return bool(self.one("SELECT 1 AS x FROM users WHERE admin=1"))
+
+    def add_owner(self, name: str, password: str) -> int | None:
+        """The first owner, or None if there is one already. A single statement, so two requests can't both win."""
+        cur = self.run(f"INSERT INTO users(id,name,password,admin,created) SELECT {NEXT_ID},?,?,1,? "
+                       "WHERE NOT EXISTS (SELECT 1 FROM users WHERE admin=1)", name, hash_password(password), time.time())
+        return cur.lastrowid if cur.rowcount == 1 else None
 
     def set_password(self, user_id: int, password: str, keep: str | None = None) -> None:
         self.run("UPDATE users SET password=? WHERE id=?", hash_password(password), user_id)
@@ -105,9 +130,12 @@ class DB:
         good = check_password(password, user["password"] if user else _DUMMY)
         if not user or not good:
             return None
+        return self.new_session(user["id"])
+
+    def new_session(self, user_id: int) -> str:
         token = secrets.token_urlsafe(32)
         self.run("DELETE FROM sessions WHERE expires<?", time.time())
-        self.run("INSERT INTO sessions VALUES(?,?,?)", self._tag(token), user["id"], time.time() + SESSION_DAYS * 86400)
+        self.run("INSERT INTO sessions VALUES(?,?,?)", self._tag(token), user_id, time.time() + SESSION_DAYS * 86400)
         return token
 
     @staticmethod
@@ -123,7 +151,16 @@ class DB:
     def logout(self, token: str) -> None:
         self.run("DELETE FROM sessions WHERE token=?", self._tag(token))
 
-    # personal API keys, encrypted ----------------------------------------
+    # what each person answered in the welcome questions ---------------------
+    def profile(self, user_id: int) -> dict | None:
+        """Their answers, or None if they haven't finished or skipped the questions yet."""
+        row = self.one("SELECT answers FROM profiles WHERE user_id=?", user_id)
+        return json.loads(row["answers"]) if row else None
+
+    def set_profile(self, user_id: int, answers: dict) -> None:
+        self.run("INSERT OR REPLACE INTO profiles VALUES(?,?,?)", user_id, json.dumps(answers), time.time())
+
+    # API keys, encrypted -----------------------------------------------------
     def set_key(self, user_id: int, provider: str, secret: str) -> None:
         if secret:
             self.run("INSERT OR REPLACE INTO keys VALUES(?,?,?)", user_id, provider, self.fernet.encrypt(secret.encode()))
@@ -131,12 +168,25 @@ class DB:
             self.run("DELETE FROM keys WHERE user_id=? AND provider=?", user_id, provider)
 
     def get_keys(self, user_id: int) -> dict[str, str]:
+        return self._open(self.all("SELECT provider,secret FROM keys WHERE user_id=?", user_id))
+
+    def set_shared_key(self, provider: str, secret: str) -> None:
+        if secret:
+            self.run("INSERT OR REPLACE INTO shared_keys VALUES(?,?)", provider, self.fernet.encrypt(secret.encode()))
+        else:
+            self.run("DELETE FROM shared_keys WHERE provider=?", provider)
+
+    def shared_keys(self) -> dict[str, str]:
+        """Keys the owner saved for everyone. They work like the ones in .env."""
+        return self._open(self.all("SELECT provider,secret FROM shared_keys"))
+
+    def _open(self, rows: list[dict]) -> dict[str, str]:
         found = {}
-        for row in self.all("SELECT provider,secret FROM keys WHERE user_id=?", user_id):
+        for row in rows:
             try:
                 found[row["provider"]] = self.fernet.decrypt(row["secret"]).decode()
             except InvalidToken:
-                pass  # secret.key was replaced; the person has to enter the key again
+                pass  # secret.key was replaced; the key has to be entered again
         return found
 
     # chats ----------------------------------------------------------------
@@ -165,7 +215,7 @@ class DB:
     def add_message(self, chat_id: str, role: str, author: str, content: str, detail: dict | None = None) -> int:
         now = time.time()
         cur = self.run("INSERT INTO messages(chat_id,role,author,content,detail,created) VALUES(?,?,?,?,?,?)",
-                       chat_id, role, author, content, json.dumps(detail or {}), now)
+                       chat_id, role, author, clean_text(content), json.dumps(detail or {}), now)
         self.run("UPDATE chats SET updated=? WHERE id=?", now, chat_id)
         return cur.lastrowid
 
@@ -192,3 +242,11 @@ class DB:
         """Calls this person made today with the server owner's key for one provider."""
         return self.one("SELECT COALESCE(SUM(calls),0) AS n FROM usage WHERE day=? AND user_id=? AND provider=? "
                         "AND shared=1", day, user_id, provider)["n"]
+
+    # how well each model has worked lately -----------------------------------
+    def set_health(self, key_tag: str, model: str, success: float, seconds: float) -> None:
+        self.run("INSERT OR REPLACE INTO health VALUES(?,?,?,?,?)", key_tag, model, success, seconds, time.time())
+
+    def health(self) -> list[dict]:
+        self.run("DELETE FROM health WHERE updated<?", time.time() - 86400)
+        return self.all("SELECT * FROM health")

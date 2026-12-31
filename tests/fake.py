@@ -11,6 +11,23 @@ log: list[dict] = []
 behaviour: dict = {}   # model id -> function(body) -> str | dict | int | Exception-like tuple
 delay = {"s": 0.0}
 KEYS = {"good-key-00001", "friend-key-0002"}
+listed = {"status": 200, "models": ["m-a", "m-b", "m-strong", "m-review"], "open": False}  # what GET /models answers
+seen: list[str] = []  # keys that reached GET /models or GET /key
+
+
+def raw(*lines, forever=None):
+    """Exactly these lines, then the same line again and again, or the end."""
+    async def gen():
+        for line in lines:
+            yield line + "\n\n"
+        while forever:
+            await asyncio.sleep(0.05)
+            yield forever + "\n\n"
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+def piece(finish=None, **delta):
+    return "data: " + json.dumps({"choices": [{"delta": delta, "finish_reason": finish}]})
 
 
 def say(text, slow=0.0):
@@ -47,8 +64,29 @@ def default(body):
 
 
 @app.get("/v1/models")
-def models():
-    return {"data": [{"id": "m-a"}]}
+def models(request: Request):
+    key = request.headers.get("authorization", "").removeprefix("Bearer ")
+    seen.append(key)
+    if listed["status"] in (301, 302, 307):
+        return JSONResponse({}, listed["status"], headers={"location": f"http://127.0.0.1:{request.url.port}/v1/elsewhere"})
+    if key not in KEYS and not listed["open"]:
+        return JSONResponse({"error": f"bad key {key}"}, 401)
+    if listed["status"] != 200:
+        return JSONResponse({"error": "trouble"}, listed["status"])
+    return {"data": [{"id": m} for m in listed["models"]]}
+
+
+@app.get("/v1/key")
+def about_key(request: Request):
+    key = request.headers.get("authorization", "").removeprefix("Bearer ")
+    seen.append(key)
+    return {"data": {}} if key in KEYS else JSONResponse({"error": "bad key"}, 401)
+
+
+@app.get("/v1/elsewhere")
+def elsewhere():
+    seen.append("followed a redirect")
+    return {"data": []}
 
 
 @app.post("/v1/chat/completions")

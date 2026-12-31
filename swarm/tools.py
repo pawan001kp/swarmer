@@ -19,6 +19,11 @@ from .config import ROOT
 MAX_RESULT = 12000
 
 
+def clean(text: str) -> str:
+    """Broken halves of characters, which some pages and PDFs contain, can't be sent or saved."""
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 @dataclass
 class ToolContext:
     """What a plugin is given to work with."""
@@ -66,7 +71,7 @@ class Tools:
             args = json.loads(arguments or "{}")
             if not isinstance(args, dict):
                 raise ValueError
-        except ValueError:
+        except (ValueError, RecursionError):
             return "The tool input was not valid JSON. Try again."
         if getattr(plugin, "ASK_FIRST", False) and not await approve(name, args):
             return "The person said no to this action. Do not try it again."
@@ -80,4 +85,4 @@ class Tools:
             traceback.print_exc()
             return f"The tool failed: {e}"
         text = str(result)
-        return text if len(text) <= MAX_RESULT else text[:MAX_RESULT] + "\n[cut here, the rest is too long]"
+        return clean(text if len(text) <= MAX_RESULT else text[:MAX_RESULT] + "\n[cut here, the rest is too long]")

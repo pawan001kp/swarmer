@@ -32,6 +32,7 @@ def world(service, tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     fake.log.clear(), fake.behaviour.clear()
     fake.delay["s"] = 0
+    fake.seen.clear(), fake.listed.update(status=200, models=["m-a", "m-b", "m-strong", "m-review"], open=False)
     monkeypatch.setenv("KEY_ONE", "good-key-00001")
     monkeypatch.setenv("KEY_TWO", "good-key-00001")
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
