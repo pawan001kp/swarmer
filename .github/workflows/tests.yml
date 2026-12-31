@@ -1,0 +1,49 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.x"]  # the oldest supported and the newest released
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest
+      - name: Start it the way a new person does
+        run: python .github/start_check.py
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose up --build --wait --wait-timeout 120
+      - run: curl --fail --silent http://localhost:8080/api/setup
+      - run: docker compose logs | grep "setup code"
+      - name: A PDF is read inside the container
+        run: docker compose exec -T swarm python - < .github/pdf_check.py
+      - name: Accounts survive a restart
+        run: |
+          code=$(docker compose logs --no-log-prefix | sed -n 's/.*setup code:  *//p' | tail -1)
+          curl --fail --silent -H 'x-swarm: 1' -H 'content-type: application/json' \
+            -d "{\"name\":\"Owner\",\"password\":\"only-for-this-test\",\"code\":\"$code\"}" http://localhost:8080/api/setup
+          docker compose down
+          docker compose up --wait --wait-timeout 60
+          curl --fail --silent http://localhost:8080/api/setup | grep -E '"needed": ?false'
+      - if: failure()
+        run: docker compose logs

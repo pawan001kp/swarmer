@@ -1,0 +1,18 @@
+# Private things must never end up in an image.
+.env
+.env.*
+data/
+
+.git/
+.github/
+venv/
+docs/
+tests/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+start.*
+install-service.sh
+requirements-dev.txt
+Dockerfile
+compose.yaml

@@ -1,0 +1,30 @@
+name: A model or service
+description: One stopped working, or should be added
+labels: [models]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it about?
+      options: [A model or service that stopped working, A model or service to add]
+    validations:
+      required: true
+  - type: input
+    id: name
+    attributes:
+      label: Service and exact model id
+      placeholder: openrouter, google/gemma-4-31b-it:free
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Link to the service's own page about it
+      description: For a new one, the page that says it is free and what the limits are
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: For a model that stopped working, what "python manage.py check" says about it. Don't paste your key.

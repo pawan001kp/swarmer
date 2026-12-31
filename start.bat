@@ -1,29 +1,37 @@
 @echo off
-rem First run: installs everything and asks for your keys. After that it just starts.
+rem Starts Swarm on Windows. The first time, it also installs what it needs.
+setlocal
+title Swarm
 cd /d "%~dp0"
-set PY=py -3
-%PY% --version >nul 2>&1 || set PY=python
-%PY% -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>&1
-if errorlevel 1 (
-  echo Python 3.10 or newer is needed. Get it from python.org/downloads and tick "Add python.exe to PATH".
-  pause
-  exit /b 1
-)
-if not exist venv\Scripts\python.exe %PY% -m venv venv
-fc /b requirements.txt venv\installed.txt >nul 2>&1
-if errorlevel 1 (
-  echo Installing. This takes a few minutes the first time.
-  venv\Scripts\python -m pip install -q --disable-pip-version-check -r requirements.txt
-  if errorlevel 1 (
-    echo The install didn't finish. Check your internet and run this again.
-    pause
-    exit /b 1
-  )
-  copy /y requirements.txt venv\installed.txt >nul
-)
-if not exist .env (
-  venv\Scripts\python manage.py keys
-  venv\Scripts\python manage.py check
-)
-venv\Scripts\python manage.py run
+if not exist start.py goto unzip
+
+set "PY="
+call :try py -3
+if not defined PY call :try python
+if not defined PY call :try python3
+if not defined PY goto nopython
+
+%PY% start.py %*
+if errorlevel 1 goto failed
+exit /b 0
+
+:try
+%* -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>&1
+if not errorlevel 1 set "PY=%*"
+exit /b 0
+
+:unzip
+echo The rest of Swarm is not next to this file.
+echo If you opened it from inside the ZIP, close this window, right-click the ZIP,
+echo choose "Extract All", and open start.bat in the new folder.
+goto failed
+
+:nopython
+echo Swarm needs Python 3.10 or newer, and it wasn't found on this computer.
+echo Get it from https://www.python.org/downloads/ and run the installer.
+echo If it shows a box called "Add python.exe to PATH", tick it. Then open start.bat again.
+
+:failed
+echo.
 pause
+exit /b 1

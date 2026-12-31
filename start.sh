@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
-# First run: installs everything and asks for your keys. After that it just starts.
-set -e
-cd "$(dirname "$0")"
-if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then echo "Python 3.10 or newer is needed."; exit 1; fi
-if [ ! -x venv/bin/python ] || ! venv/bin/python -m pip --version >/dev/null 2>&1; then
-  rm -rf venv
-  python3 -m venv venv || { rm -rf venv; echo; echo "Run this first, then try again:  sudo apt install -y python3-venv"; exit 1; }
+# Starts Swarm on Linux and Mac. The first time, it also installs what it needs.
+cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
+if [ "$(uname)" = Darwin ]; then
+  PATH="/Library/Frameworks/Python.framework/Versions/Current/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 fi
-if ! cmp -s requirements.txt venv/installed.txt; then
-  echo "Installing. This takes a few minutes the first time."
-  venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt
-  cp requirements.txt venv/installed.txt
+for name in python3 python3.14 python3.13 python3.12 python3.11 python3.10 python; do
+  python=$(command -v "$name") || continue
+  # Apple's own python3 is too old, and running it can open an unrelated install window.
+  if [ "$(uname)" = Darwin ] && [ "$python" = /usr/bin/python3 ]; then continue; fi
+  if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    exec "$python" start.py "$@"
+  fi
+done
+echo "Swarm needs Python 3.10 or newer, and it wasn't found on this computer."
+if [ "$(uname)" = Darwin ]; then
+  echo "Download it from https://www.python.org/downloads/ and install it, then start Swarm again."
+elif command -v apt >/dev/null; then
+  echo "Install it with:  sudo apt install python3 python3-venv"
+else
+  echo "Install python3 with your system's package manager, then start Swarm again."
 fi
-if [ ! -f .env ]; then venv/bin/python manage.py keys; venv/bin/python manage.py check; fi
-exec venv/bin/python manage.py run
+exit 1

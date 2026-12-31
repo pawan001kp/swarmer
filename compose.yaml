@@ -1,0 +1,22 @@
+# docker compose up -d      start
+# docker compose logs       shows the setup code, which you need the first time
+# docker compose down       stop (your chats stay in the swarm-data volume)
+services:
+  swarm:
+    build: .
+    ports:
+      - "8080:8080"  # to use port 9000 instead, write "9000:8080"
+    volumes:
+      - swarm-data:/data
+      - ./config:/app/config:ro    # edit models.json here, no rebuild needed
+      - ./plugins:/app/plugins:ro  # restart after adding a plugin
+    env_file:
+      - path: .env  # optional, for people who keep their keys in a file
+        required: false
+    restart: unless-stopped
+    stop_grace_period: 10s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  swarm-data:

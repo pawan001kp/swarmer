@@ -1,72 +1,139 @@
 # Swarm
 
-Your own AI server. One question can be split between several free cloud models that work at the same time, check each other's code and give you one answer. Use it from a laptop or a phone.
+Swarm is an AI server you run on your own computer and open in the browser, from that computer or your phone. It splits a big question between several free AI models that work at the same time, has code read by a second model, and puts the parts together into one answer.
 
-## Start it
+![Swarm on a laptop](docs/images/laptop.png)
 
-You need Python 3.10 or newer.
+<img src="docs/images/phone.png" alt="Swarm on a phone" width="300">
 
-**Windows:** double-click `start.bat`.
-**Linux (the Dell):** open a terminal in this folder and run `bash start.sh`.
+## Install
 
-The first time, it installs what it needs, asks for your API keys one by one, checks them, and asks you to choose a name and password. Then open **http://localhost:8080**.
+You need [Python](https://www.python.org/downloads/) 3.10 or newer, about 300 MB of disk space, and an internet connection. You don't need to know how to program.
 
-If a model name is reported as missing, that model is simply skipped. Services rename models often, so fix the name in `config/models.json` when you have time.
+**1. Download Swarm.** On this project's GitHub page, choose **Code**, then **Download ZIP**, and extract the ZIP. Or, with Git (replace `YOUR-USERNAME` with the account in this page's address):
+
+```
+git clone https://github.com/YOUR-USERNAME/swarm.git
+```
+
+**2. Start it.**
+
+- **Windows:** double-click `start.bat`. If Windows says it protected your PC, choose **More info**, then **Run anyway**. If the firewall asks, allow private networks, or phones can't connect.
+- **Mac:** double-click `start.command`. If macOS refuses to open it, open the Terminal app, type `bash` and a space, drag `start.sh` into the window and press Enter.
+- **Linux:** open a terminal in the folder and run `./start.sh`.
+
+The first start installs what Swarm needs into its own folder, usually in a minute or two. Later starts take a few seconds.
+
+**3. Use the page that opens.** If it doesn't open, go to the address shown in the window, normally `http://localhost:8080`. The page takes you through three things:
+
+1. Your account. The first account is the owner's.
+2. A few questions about how you'd like answers. You can skip them.
+3. A free key from at least one AI service. The page links to each service and tests your key. More services mean more models and more free questions a day. Cloudflare is the exception: it also needs your account ID, which only goes in the `.env` file (see [.env.example](.env.example)), so start with another service.
+
+Leave the window open while you use Swarm. Press Ctrl + C in it to stop.
+
+### Docker instead
+
+```
+docker compose up -d
+docker compose logs
+```
+
+The second command shows the setup code, which the page asks for the first time. Accounts and chats are kept in a Docker volume. To use Ollama on the same computer, change its address in `config/models.json`, because `127.0.0.1` there means the container itself.
 
 ## Use it from your phone
 
-- **Same Wi-Fi:** find the computer's address with `ipconfig` (Windows) or `ip a` (Linux) and open `http://that-address:8080`.
-- **From anywhere:** install Tailscale on both, sign in to the same account, and use the computer's Tailscale address.
-- Don't open a port on your router. This page uses plain http, so use it only on your home network or through Tailscale.
+- **On the same Wi-Fi:** open the address the window shows under "On the same Wi-Fi". If the page doesn't load, the computer's firewall is probably blocking it.
+- **From anywhere:** install [Tailscale](https://tailscale.com) on both devices, sign in to the same account, and use the Tailscale address the window shows.
 
-In the phone's browser menu, choose **Add to Home screen** to get an icon.
+In the phone's browser menu, choose **Add to Home screen** to get an icon. Don't open a port on your router: the connection is plain http, which others could read. [SECURITY.md](SECURITY.md) explains this.
 
-## Keep it running on the Dell
+## How it works
 
-Run `bash start.sh` once, stop it with Ctrl + C, then run `bash install-service.sh`. It now starts with the laptop.
+```mermaid
+flowchart LR
+    Q[Your question] --> D{Big enough<br>to split?}
+    D -- no --> O[One model answers]
+    D -- yes --> P[A model plans<br>up to 5 parts]
+    P --> A[Part with code]
+    P --> B[Other parts]
+    A --> R[Another model<br>checks the code]
+    R -- problems --> F[A strong model<br>fixes it]
+    R -- fine --> J[One model<br>combines them]
+    F --> J
+    B --> J
+    O --> S[Your answer]
+    J --> S
+```
 
-## The buttons
+Each kind of work (code, writing, research and so on) has a list of models. Swarm picks one that has room left in its free limit, and if that model fails, the next one takes over. A part that needs another part waits for it, and the rest run at the same time.
 
-| Button | What it does |
+You can choose how each question is handled:
+
+| Choice | What it does |
 |---|---|
-| **Auto** | Easy questions get one model. Big ones are split |
-| **Quick** | Always one model |
-| **Full team** | Prefers splitting |
-| **Private** | Only services marked `"private": true` (Groq and the offline model). Web tools are off. Once a chat is private, it stays private |
-| **Question me** | Hard questions first, then an honest verdict on your reply |
+| Auto | One model for easy questions, several for big ones |
+| Quick | Always one model |
+| Full team | Splits whenever it can |
+| Private | Uses only services marked private, with web tools off. A chat that has been private stays private |
+| Question me | Asks you hard questions first, then gives an honest verdict on your reply |
 
-## Add or swap a model
+### How the welcome questions are chosen
 
-Edit `config/models.json`. No restart needed.
+The questions are not a fixed list. After each answer, Swarm works out for every question left how different its possible answers would make the setup, counting likely answers more. It asks the one that matters most, and stops when none would change much, after 8 at the latest. Someone who says they write code isn't asked whether technical words are fine. This is plain arithmetic on your own computer, with no AI involved, and the same answers always lead to the same questions. The explanation and the formula are at the top of `swarm/onboarding.py`.
 
-1. Add it under `models`: `"my-model": {"provider": "openrouter", "id": "exact/model-id:free", "name": "My Model"}`
-2. Put `my-model` in the jobs it should do, under `roles`. The first one in each list is tried first.
+The answers change the tone, length and language of replies, which models come first, and how much is checked. You can see them and clear them in Settings, under About you.
 
-A new service needs an entry under `providers` with its address and the name of its key in `.env`. It has to offer an OpenAI-style API, and most do.
+## Add a model or a plugin
 
-`rpm`, `rpd` and `tpm` are the most requests a minute, requests a day and tokens a minute. The Google numbers are what other users reported, so compare them with AI Studio.
+Models are listed in `config/models.json`. Edit it while Swarm runs, and the change is picked up. A plugin is one Python file in `plugins/` that gives models a new ability, such as reading a web page. [CONTRIBUTING.md](CONTRIBUTING.md) shows both step by step.
 
-## Add a plugin
+Services rename models, move their sign-up pages and change their free limits often, so some of what is in that file will be out of date. If you notice something wrong, please open an issue or a pull request. To test your keys and see which model names no longer exist, run this in the Swarm folder:
 
-Copy `plugins/_example.py`, give it a new name without the underscore, edit it and restart. Set `ASK_FIRST = True` for anything that sends, deletes or changes something. Plugins run with full access to the computer, so only add code you have read.
+```
+venv/bin/python manage.py check
+```
 
-Web search covers only Wikipedia until you add a free `TAVILY_API_KEY`.
+On Windows it is `venv\Scripts\python manage.py check`. Missing models are skipped, so one or two are no problem.
 
-## Friends
+To use a model on your own computer, install [Ollama](https://ollama.com) and run `ollama pull qwen2.5-coder:1.5b`. It works without internet, but it is small and much weaker than the others.
 
-Settings, then People. Each person gets private chats and can add their own keys. Without their own keys they share yours, up to `guest_daily_calls` a day. Some services limit sharing or business use of free keys, so check their terms before inviting many people. Tell friends that their chats are stored on your computer.
+## Privacy
 
-## Offline model (optional)
+- Accounts, chats, files and keys are stored on the computer Swarm runs on, in the `data` folder. Swarm itself reports nothing to anyone.
+- Questions, and the files and chat history needed to answer them, are sent to the AI services you connect. Some free tiers may use them to train models or let people review them. Don't send anything you wouldn't want a stranger to read.
+- Private mode uses only services marked `"private": true` in `config/models.json`: Groq and your own Ollama model, unless you change it. That mark is a judgement, so read the service's terms yourself.
+- People you add get their own chats, but these are stored on your computer, and whoever controls it can read them. Tell them.
 
-Install Ollama and run `ollama pull qwen2.5-coder:1.5b`. It is used last, or in private chats when Groq is unavailable.
+## Honest limits
 
-## Commands
+- Answers can be wrong, even after a second model has checked them. Swarm never runs the code it writes, so test it yourself.
+- Splitting is meant for big questions with separate parts. For a short question it only adds waiting, so Auto uses one model for those.
+- Free tiers have small daily limits, change without notice, and are sometimes busy. This is not for anything that must always work.
+- **Use your own accounts and keys.** Free tiers have different terms, and some don't allow sharing a key, business use or several accounts. If you add friends, ask them to add their own keys in Settings. Before you share yours, check that the service allows it.
+- It is built for a household or a few friends, not for hundreds of people.
 
-`venv/bin/python manage.py keys | check | password | run` (on Windows, `venv\Scripts\python`)
+## Look after it
 
-To run the tests: `venv/bin/python -m pip install pytest`, then `venv/bin/python -m pytest`.
+- **Back up** the `data` folder while Swarm is stopped, and `.env` if you made one. Keep both private. Without `data/secret.key`, saved keys can't be read.
+- **Update** by replacing the program files with the new version and starting it again. Keep `data`, `.env`, and your own changes in `config` and `plugins`.
+- **Forgotten password:** run `manage.py password` the same way as `manage.py check` above.
+- **Another port:** make a file called `.env` in the folder with the line `SWARM_PORT=8090`. [.env.example](.env.example) lists the other settings.
+- **Keep it running on Linux:** `bash install-service.sh` starts Swarm with the computer.
+- **Uninstall** by deleting the folder. If you used `install-service.sh`, run `bash install-service.sh remove` first.
 
-## Good to know
+## Run the tests
 
-- Models can be wrong even after a second model has checked them. Nothing here runs the code it writes, so test it yourself.
-- Everything is stored in `data/`. Back up that folder and `.env`, and keep both private.
+They use pretend AI services, so they need no keys.
+
+```
+venv/bin/python -m pip install -r requirements-dev.txt
+venv/bin/python -m pytest
+python3 .github/start_check.py
+```
+
+The last one installs a fresh copy in a temporary folder and starts it the way a new person would. It needs port 8080 to be free. On GitHub, all of them are set to run on Windows, Mac and Linux for every change.
+
+## Licence
+
+[MIT](LICENSE), copyright Pawan Kumar P. The fonts and Python packages have their own licences, listed in [THIRD-PARTY.md](THIRD-PARTY.md).

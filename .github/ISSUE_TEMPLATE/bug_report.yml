@@ -1,0 +1,43 @@
+name: Something doesn't work
+description: Swarm won't start, or does something wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove API keys, the setup code and anything private from text and pictures before you post them. Everyone can read this.
+        If you found a way into someone else's account, chats or keys, don't post it here. SECURITY.md says how to report it.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can someone else make it happen?
+      placeholder: |
+        1. Open a new chat and choose Full team
+        2. Ask ...
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: What does Swarm run on?
+      options: [Windows, Mac, Linux, Docker]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The top number in CHANGELOG.md, or the commit
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: Messages from the window Swarm runs in, if any
+      render: text

@@ -1,6 +1,20 @@
+# Private: API keys, accounts and chats. Never commit these.
 .env
+.env.*
+!.env.example
 data/
+*.db
+*.db-shm
+*.db-wal
+secret.key
+
+# Made by the start scripts, Python and editors
 venv/
+.venv/
 __pycache__/
 *.pyc
 .pytest_cache/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
