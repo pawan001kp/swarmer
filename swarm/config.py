@@ -6,6 +6,8 @@ import os
 import re
 from pathlib import Path
 
+from .team import Team, TeamError, overlay
+
 ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_SETTINGS = {
@@ -76,20 +78,41 @@ class Config:
         self.path = Path(path or os.environ.get("SWARM_CONFIG") or ROOT / "config" / "models.json")
         self._stamp = None
         self._raw: dict = {}
+        self._shipped: dict = {}
+        self.team: Team | None = None  # what the owner added in Settings
+        self.team_notes: list[str] = []
+        self._team_stamp = None
         self.error: str | None = None
         self.saved_keys = dict  # replaced with DB.shared_keys: keys the owner saved in the browser
         self.refresh()
         if self.error:
             raise ConfigError(self.error)
 
+    def use_team(self, folder: Path) -> None:
+        self.team, self._team_stamp = Team(Path(folder) / "team.json"), None
+        self.refresh()
+
     def refresh(self) -> None:
         """Pick up edits. A broken edit keeps the last good version running."""
+        before = self._shipped
+        self._refresh_shipped()
+        stamp = self.team.stamp() if self.team else None
+        if self._shipped is before and stamp == self._team_stamp and self._raw:
+            return
+        self._team_stamp, self._raw, self.team_notes = stamp, self._shipped, []
+        if stamp:
+            try:
+                self._raw, self.team_notes = overlay(self._shipped, self.team.read())
+            except (TeamError, TypeError, ValueError, AttributeError, KeyError) as e:
+                self.team_notes = [str(e) if isinstance(e, TeamError) else "data/team.json can't be used, so what you added is off."]
+
+    def _refresh_shipped(self) -> None:
         try:
             stamp = self.path.stat().st_mtime_ns
             if stamp == self._stamp:
                 return
             self._stamp = stamp
-            self._raw = validate(json.loads(self.path.read_text(encoding="utf-8")))
+            self._shipped = validate(json.loads(self.path.read_text(encoding="utf-8")))
             self.error = None
         except json.JSONDecodeError as e:
             self.error = f"models.json is not valid JSON (line {e.lineno}): {e.msg}"
@@ -111,6 +134,11 @@ class Config:
     @property
     def roles(self) -> dict:
         return self._raw["roles"]
+
+    @property
+    def agents(self) -> dict:
+        """Kinds of worker the owner added: name -> about, instructions, like, model."""
+        return self._raw.get("agents", {})
 
     def setting(self, name: str):
         return self._raw.get("settings", {}).get(name, DEFAULT_SETTINGS[name])

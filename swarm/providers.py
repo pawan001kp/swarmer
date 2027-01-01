@@ -85,6 +85,14 @@ def after_stray_think(text: str) -> str | None:
     return text[at + len("</think>"):]
 
 
+def _check_stream(text: str) -> None:
+    """Raises when a reply isn't the kind of stream that stream() reads."""
+    for line in text.splitlines():
+        if line.startswith("data:") and line[5:].strip() != "[DONE]" and json.loads(line[5:]).get("choices"):
+            return
+    raise ValueError("no stream")
+
+
 class Pool:
     """Shared by everyone. Tracks limits per API key, so people never use each other's room."""
 
@@ -349,6 +357,49 @@ class Pool:
             names = ", ".join(missing[:4]) + (f" and {len(missing) - 4} more" if len(missing) > 4 else "")
             works += f" Not available right now, so skipped: {names}."
         return True, works
+
+    async def offered(self, provider: str, key: str) -> list[str]:
+        """Model ids from the service's own list, free ones first where the name says so. Empty when it has no list."""
+        try:
+            r = await self.http.get(self.cfg.base_url(provider) + "/models", follow_redirects=False,
+                                    headers={"Authorization": f"Bearer {key}"} if key else {}, timeout=httpx.Timeout(20, connect=8))
+            ids = {str(m["id"]).removeprefix("models/")[:200] for m in r.json()["data"]} if r.status_code == 200 else set()
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return []
+        return sorted(ids, key=lambda i: (not i.endswith(":free"), i.lower()))[:2000]
+
+    async def try_model(self, provider: str, key: str, model: str) -> tuple[bool, bool, str]:
+        """(works, can use plugins, what to tell the owner), from one or two very short questions."""
+        label = self.cfg.providers[provider].get("label", provider)
+        ask = {"model": model, "messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 200, "stream": True}  # asked the way real questions are
+        tool = {"type": "function", "function": {"name": "clock", "description": "The time now.",
+                                                 "parameters": {"type": "object", "properties": {}}}}
+        slow = float(self.cfg.providers[provider].get("timeout", 120))
+
+        async def call(body):
+            self.db.count_call(self.day(provider), self.key_tag(key), provider, model, 0, False)
+            return await self.http.post(self.cfg.base_url(provider) + "/chat/completions", json=body, follow_redirects=False,
+                                        headers={"Authorization": f"Bearer {key}"} if key else {},
+                                        timeout=httpx.Timeout(slow, connect=10))
+        try:
+            r = await call({**ask, "tools": [tool]})
+            if r.status_code == 200:
+                _check_stream(r.text)
+                return True, True, "It works."
+            if r.status_code in (400, 404, 422):
+                r = await call(ask)
+                if r.status_code == 200:
+                    _check_stream(r.text)
+                    return True, False, "It works, but it can't use plugins such as web search."
+        except httpx.TimeoutException:
+            return False, False, f"{model} took too long to answer."
+        except httpx.HTTPError:
+            return False, False, f"{label} could not be reached. Check the address, and that it's running."
+        except (ValueError, TypeError, AttributeError):
+            return False, False, f"{label} answered in a way Swarmer doesn't understand. It has to be an OpenAI-compatible service."
+        if r.status_code in (400, 404, 422) and not self._error(r, r.text).whole_provider:
+            return False, False, f"{label} doesn't know a model called {model}, or your key can't use it. Check the spelling."
+        return False, False, self._why_not(r, label).replace(" Check its base_url in config/models.json.", " Check its address.")
 
     async def _try_chat(self, provider: str, key: str, user_id: int, models: dict, ask: dict) -> str | None:
         """Ask for one word, because listing models proves nothing here. Returns what went wrong, or None."""

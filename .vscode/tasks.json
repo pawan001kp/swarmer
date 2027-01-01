@@ -1,0 +1,19 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Install Swarmer",
+      "type": "shell",
+      "command": "./start.sh --install-only",
+      "windows": { "command": ".\\start.bat --install-only" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Compare the team with one model",
+      "type": "shell",
+      "command": "venv/bin/python bench.py",
+      "windows": { "command": "venv\\Scripts\\python bench.py" },
+      "problemMatcher": []
+    }
+  ]
+}

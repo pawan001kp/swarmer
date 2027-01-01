@@ -119,9 +119,24 @@ The answers change the tone, length and language of replies, which models come f
 
 `venv/bin/python bench.py` compares the team with one model doing every part in turn, using pretend models at a fixed speed. It measures time, requests and tokens. It can't measure how good the answers are.
 
-## Add a model or a plugin
+## Plugins, skills and VS Code
 
-Models are listed in `config/models.json`. Edit it while Swarmer runs, and the change is picked up. A plugin is one Python file in `plugins/` that gives models a new ability, such as reading a web page. [CONTRIBUTING.md](CONTRIBUTING.md) shows both step by step.
+- **Skills:** type `/` in the question box. `/review`, `/debug` and six more come with Swarmer, and you can add your own or ones made for Claude Code.
+- **MCP servers:** the tool plugins that Claude Code and VS Code also use. [docs/PLUGINS.md](docs/PLUGINS.md) explains both.
+- **VS Code and other programs** can use Swarmer as their AI model: [docs/VSCODE.md](docs/VSCODE.md).
+
+## Your team: add models and agents
+
+Settings, **Team** shows everyone who works for you, like the staff of a small company: the manager who splits the work, the programmer, the researcher, the reviewer and the rest. Each one has a model they work on and others that cover for it. The owner can change this there, without editing files:
+
+- **Hire an agent.** Give it a name, say what it's for and how it should work, and choose its model. From then on the manager can give it parts of a question. Start a question with `@its-name` to ask it directly.
+- **Add a model.** Choose one from a connected service, pick its jobs, and say whether it is asked first or kept as a backup. Swarmer tries it once before adding it.
+- **Add an AI service.** Any service with an OpenAI-compatible address works, including one on another computer at home.
+- **Team size.** From 2 to 8 agents can work on one question. More of them use up free limits faster.
+
+All of this is kept in `data/team.json`, so an update never overwrites it. If an update removes a model you were using, that entry is skipped and the page says so.
+
+The models that come with Swarmer are in `config/models.json`. You can edit that too while it runs, but then the update script stops until you undo the edit. A plugin is one Python file in `plugins/` that gives models a new ability, such as reading a web page. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to write one.
 
 Services rename models, move their sign-up pages and change their free limits often, so some of what is in that file will be out of date. If you notice something wrong, please open an issue or a pull request. To test your keys and see which model names no longer exist, run this in the Swarmer folder:
 

@@ -27,11 +27,13 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import onboarding, qr
+from .apps import MODELS, Apps, BadRequest, problem
 from .config import ROOT, Config, load_env
 from .db import DB, MAX_FOLDERS, SESSION_DAYS
 from .orchestrator import Orchestrator, wrote
 from .providers import Pool, looks_like_key
 from .server_info import ServerInfo
+from .team import JOBS, STAFF, WORKERS, TeamError, check_address, one_line, slug
 from .tools import Tools
 from .tools import clean as clean_text
 
@@ -42,7 +44,9 @@ mimetypes.add_type("text/css", ".css")
 COOKIE = "swarm_session"
 MAX_FILE = 8_000_000
 MAX_JSON = 1_000_000
+MAX_APP = 4_000_000  # an editor sends the whole conversation with the code in it, every time
 MAX_STRANGER = 20_000  # before signing in there are only names, passwords and codes to send
+WRONG_KEY = "This key isn't right. Make one in Swarmer: Settings, then Apps."
 RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{n}" for p in ("com", "lpt") for n in range(1, 10))}  # Windows devices
 FILE_TYPES = {".txt", ".md", ".csv", ".json", ".pdf", ".py", ".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".sql", ".java",
               ".c", ".cpp", ".h", ".go", ".rs", ".sh", ".yaml", ".yml", ".xml", ".toml", ".ini", ".log", ".kt", ".php", ".rb"}
@@ -79,6 +83,12 @@ def on_this_computer(request: Request) -> bool:
     return is_loopback(request.client.host if request.client else None) and all(is_loopback(p) for p in pages)
 
 
+def app_key(request: Request) -> str:
+    """The key that another program sends along. Some programs use the second header."""
+    sent = request.headers.get("authorization", "")
+    return sent[7:].strip() if sent[:7].lower() == "bearer " else request.headers.get("api-key", "").strip()
+
+
 class BodyLimit:
     """Refuses large requests before they are read into memory or written to disk."""
 
@@ -89,11 +99,15 @@ class BodyLimit:
         if scope["type"] != "http" or scope["method"] in ("GET", "HEAD"):
             return await self.app(scope, receive, send)
         request = Request(scope)
-        if not self.db.session_user(request.cookies.get(COOKIE)):
+        if scope["path"].startswith("/v1/"):
+            most = MAX_APP if self.db.app_user(app_key(request)) else MAX_STRANGER
+        elif not self.db.session_user(request.cookies.get(COOKIE)):
             most = MAX_STRANGER
         else:
             most = MAX_FILE + 100_000 if scope["path"] == "/api/files" else MAX_JSON
-        refusal = JSONResponse({"detail": "Please sign in."}, 401) if most == MAX_STRANGER else \
+        refusal = JSONResponse(problem(WRONG_KEY, "invalid_api_key", "invalid_request_error"), 401) if scope["path"].startswith("/v1/") and most == MAX_STRANGER else \
+            JSONResponse(problem("That's too large to send.", "too_large", "invalid_request_error"), 413) if scope["path"].startswith("/v1/") else \
+            JSONResponse({"detail": "Please sign in."}, 401) if most == MAX_STRANGER else \
             JSONResponse({"detail": "That's too large to send."}, 413)
         length = request.headers.get("content-length", "0")
         if not length.isdigit() or int(length) > most:
@@ -129,9 +143,17 @@ class Squeeze(GZipMiddleware):
     """Sends pages and lists compressed. Live answers go out as they are, or their words would wait in a buffer."""
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope["path"].endswith("/live"):
+        if scope["type"] == "http" and (scope["path"].endswith("/live") or scope["path"].startswith("/v1/")):
             return await self.app(scope, receive, send)
         await super().__call__(scope, receive, send)
+
+
+class AppRefused(Exception):
+    """An answer to another program, in the form that programs expect."""
+
+    def __init__(self, status: int, text: str, code: str):
+        super().__init__(text)
+        self.status, self.text, self.code = status, text, code
 
 
 def snippet(text: str, words: str) -> str:
@@ -149,24 +171,28 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
     cfg = Config()
     db = DB(Path(data or os.environ.get("SWARM_DATA") or ROOT / "data"))
     cfg.saved_keys = db.shared_keys
+    cfg.use_team(db.folder)
     pool = Pool(cfg, db, http)
-    tools = Tools()
+    tools = Tools(data=db.folder)
     boss = Orchestrator(cfg, db, pool, tools)
     tries: dict = defaultdict(deque)
     counting = threading.Lock()
 
     @asynccontextmanager
     async def life(_):
+        await tools.start()
         yield
         tasks = [job.task for job in boss.jobs.values() if job.task and not job.task.done()]
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.wait(tasks, timeout=5)  # so they can save what they have
+        await tools.stop()
         await pool.http.aclose()
 
     app = FastAPI(title="Swarmer", docs_url=None, redoc_url=None, openapi_url=None, lifespan=life)
     app.state.boss, app.state.db = boss, db
+    apps = app.state.apps = Apps(boss)
     info = app.state.info = ServerInfo(db.folder)
     # Printed in the terminal by manage.py. Another device needs it to create the owner. None once an owner exists.
     app.state.setup_code = None if db.has_owner() else "-".join(
@@ -187,7 +213,8 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
     @app.middleware("http")
     async def guard(request: Request, call_next):
         # Another website must not be able to act with this person's login.
-        if request.method not in ("GET", "HEAD") and request.headers.get("x-swarm") != "1":
+        # Programs at /v1 send a key instead, which a browser never adds by itself. The login cookie isn't accepted there.
+        if request.method not in ("GET", "HEAD") and request.headers.get("x-swarm") != "1" and not request.url.path.startswith("/v1/"):
             return JSONResponse({"detail": "Request refused."}, 403)
         r = await call_next(request)
         r.headers["Content-Security-Policy"] = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -197,7 +224,7 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
         r.headers["Referrer-Policy"] = "no-referrer"
         if request.url.path.startswith("/static/fonts/") and r.status_code in (200, 206, 304):
             r.headers["Cache-Control"] = "public, max-age=2592000"  # 30 days: a font never changes under the same name
-        r.headers.setdefault("Cache-Control", "no-cache" if not request.url.path.startswith("/api") else "no-store")
+        r.headers.setdefault("Cache-Control", "no-cache" if not request.url.path.startswith(("/api", "/v1")) else "no-store")
         return r
 
     app.add_middleware(Squeeze, minimum_size=1000, compresslevel=5)
@@ -280,6 +307,139 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
         app.state.setup_code = None
         sign_in(request, response, db.new_session(owner))
         return {"ok": True}
+
+    # other programs, such as VS Code ------------------------------------------
+    def program(request: Request) -> dict:
+        user = db.app_user(app_key(request))
+        if not user:
+            raise AppRefused(401, WRONG_KEY, "invalid_api_key")
+        return user
+
+    @app.exception_handler(AppRefused)
+    async def refused(request: Request, error: AppRefused):
+        return JSONResponse(problem(error.text, error.code, "invalid_request_error"), error.status)
+
+    @app.get("/v1/models")
+    def app_models(user: dict = Depends(program)):
+        return {"object": "list", "data": [{"id": n, "object": "model", "created": 1798761600, "owned_by": "swarmer"} for n in MODELS]}
+
+    @app.get("/v1/models/{name}")
+    def app_model(name: str, user: dict = Depends(program)):
+        if name not in MODELS:
+            raise AppRefused(404, f"There is no model called {name[:60]}.", "model_not_found")
+        return {"id": name, "object": "model", "created": 1798761600, "owned_by": "swarmer"}
+
+    @app.post("/v1/chat/completions")
+    async def app_chat(request: Request, user: dict = Depends(program)):
+        try:
+            body = json.loads(await request.body())
+            if not isinstance(body, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise AppRefused(400, "The request isn't valid JSON.", "bad_json")
+        if sum(1 for j in boss.jobs.values() if j.user["id"] == user["id"] and not j.finished) >= 6:
+            raise AppRefused(429, "6 questions are already running. Wait for one to finish.", "too_many")
+        try:
+            job, name = apps.start(user, body)
+        except BadRequest as e:
+            raise AppRefused(400, str(e), "bad_request")
+        if body.get("stream"):
+            count = isinstance(body.get("stream_options"), dict) and bool(body["stream_options"].get("include_usage"))
+            return StreamingResponse(apps.pieces(job, name, count), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+        async def gone():  # nothing else notices that the program hung up before the answer is ready
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+            apps.stop(job)
+
+        watch = asyncio.create_task(gone())
+        try:
+            status, answer = await apps.whole(job, name)
+        finally:
+            watch.cancel()
+        return JSONResponse(answer, status)
+
+    @app.api_route("/v1/{path:path}", methods=["GET", "POST"])
+    def app_unknown(path: str, user: dict = Depends(program)):
+        raise AppRefused(404, "Swarmer only offers /v1/models and /v1/chat/completions.", "not_found")
+
+    @app.get("/api/app-keys")
+    def list_app_keys(user: dict = Depends(me)):
+        about = {"swarmer": "Chooses by itself: one model or a team", "swarmer-code": "One strong coding model. Best for editors",
+                 "swarmer-quick": "One model, answers fast", "swarmer-team": "Always a team. Slower, for big questions",
+                 "swarmer-private": "Only services marked private"}
+        return {"keys": db.app_keys(user["id"]), "models": [{"id": n, "about": about[n]} for n in MODELS]}
+
+    @app.post("/api/app-keys")
+    def new_app_key(name: str = Body(embed=True), user: dict = Depends(me)):
+        name = " ".join(clean_text(name).split())[:40]
+        if not name:
+            raise HTTPException(400, "Give the key a name, so you know later what uses it.")
+        if len(db.app_keys(user["id"])) >= 20:
+            raise HTTPException(400, "You have 20 keys already. Delete one first.")
+        key = db.new_app_key(user["id"], name)
+        return {"id": db.app_keys(user["id"])[-1]["id"], "key": key}
+
+    @app.delete("/api/app-keys/{key_id}")
+    def delete_app_key(key_id: int, user: dict = Depends(me)):
+        if not db.remove_app_key(user["id"], key_id):
+            raise HTTPException(404, "That key doesn't exist any more.")
+        return {"ok": True}
+
+    # skills and plugins ---------------------------------------------------------
+    def removable(s) -> bool:
+        return s.own and s.folder is not None and s.folder.parent == boss.skills.added
+
+    @app.get("/api/skills")
+    def list_skills(user: dict = Depends(me)):
+        off = db.skills_off(user["id"])
+        return {"can_add": user["admin"], "skills": [{"name": s.name, "about": s.about, "hint": s.hint, "on": s.name not in off, "auto": s.auto,
+                                                      "own": removable(s) and user["admin"]} for s in sorted(boss.skills.all().values(), key=lambda s: s.name)]}
+
+    @app.get("/api/skills/{name}")
+    def read_skill(name: str, user: dict = Depends(me)):
+        s = boss.skills.all().get(name)
+        if not s:
+            raise HTTPException(404, "There is no skill with that name.")
+        return {"name": s.name, "text": s.text}
+
+    @app.put("/api/skills/{name}")
+    def switch_skill(name: str, on: bool = Body(embed=True), user: dict = Depends(me)):
+        if name not in boss.skills.all():
+            raise HTTPException(404, "There is no skill with that name.")
+        db.switch_skill(user["id"], name, on)
+        return {"ok": True}
+
+    @app.post("/api/skills")
+    def add_skill(text: str = Body(embed=True), user: dict = Depends(admin)):
+        if len(text) > 100_000:
+            raise HTTPException(400, "That's too long for a skill. The limit is 100,000 letters.")
+        try:
+            return {"name": boss.skills.add(clean_text(text)).name}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/skills/{name}")
+    def remove_skill(name: str, user: dict = Depends(admin)):
+        if not boss.skills.remove(name):
+            raise HTTPException(400, "Only skills added here can be removed here. Delete the others from their folder.")
+        return {"ok": True}
+
+    def plugin_list(user: dict) -> dict:
+        return {"tools": [{"name": n, "about": p.DESCRIPTION, "ask": bool(getattr(p, "ASK_FIRST", False))} for n, p in tools.allowed(user).items()],
+                "errors": tools.errors if user["admin"] else {}, "mcp_file": "data/mcp.json" if user["admin"] else None,
+                # What a failed server said can hold paths and keys, so only the owner sees it.
+                "mcp": [m if user["admin"] else {**m, "problem": None} for m in getattr(tools, "mcp_status", list)()
+                        if user["admin"] or m.get("everyone")]}
+
+    @app.get("/api/plugins")
+    def list_plugins(user: dict = Depends(me)):
+        return plugin_list(user)
+
+    @app.post("/api/plugins/refresh")
+    async def refresh_plugins(user: dict = Depends(admin)):
+        await tools.mcp_refresh()
+        return plugin_list(user)
 
     # signing in -------------------------------------------------------------
     @app.post("/api/login")
@@ -669,6 +829,168 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
             raise HTTPException(404, "Unknown service.")
         if "${" in cfg.providers[provider]["base_url"] and not user["admin"]:
             raise HTTPException(400, "Only the owner can set up this service.")
+
+    # The team: who works here, and what the owner added --------------------------------
+    def key_of(provider: str, user: dict) -> str | None:
+        """The key this person's questions would use. None when the service isn't connected."""
+        if cfg.base_url(provider) is None:
+            return None
+        return "" if not cfg.needs_key(provider) else db.get_keys(user["id"]).get(provider) or cfg.shared_key(provider) or None
+
+    def change_team(edit) -> dict:
+        try:
+            cfg.team.change(edit)
+        except TeamError as e:
+            raise HTTPException(400, str(e))
+        cfg.refresh()
+        return {"ok": True}
+
+    def free_name(wish: str, taken) -> str:
+        name, n = wish, 2
+        while name in taken:
+            name, n = f"{wish}-{n}", n + 1
+        return name
+
+    @app.get("/api/team")
+    def team(user: dict = Depends(me)):
+        cfg.refresh()
+        ready = {name: key_of(name, user) is not None for name in cfg.providers}
+        staff = [{"id": role, "title": title, "about": about, "added": False} for role, (title, about) in STAFF.items()]
+        staff += [{"id": name, "title": name, "about": a["about"], "added": True, "like": a["like"], "model": a["model"],
+                   **({"instructions": a["instructions"]} if user["admin"] else {})} for name, a in cfg.agents.items()]
+        for person in staff:
+            person["models"] = [{"id": n, "name": cfg.models[n].get("name", n), "ready": ready[cfg.models[n]["provider"]]}
+                                for n in cfg.roles[person["id"]]]
+        models = [{"id": n, "name": m.get("name", n), "model": m["id"], "provider": m["provider"], "ready": ready[m["provider"]],
+                   "added": bool(m.get("added")), "jobs": [j for j in JOBS if n in cfg.roles[j]],
+                   "tools": m.get("tools", True)} for n, m in cfg.models.items()]
+        services = [{"id": n, "label": p.get("label", n), "ready": ready[n], "added": bool(p.get("added")), "private": bool(p.get("private")),
+                     "needs_key": cfg.needs_key(n), **({"address": p["base_url"]} if p.get("added") and user["admin"] else {})}
+                    for n, p in cfg.providers.items()]
+        return {"staff": staff, "models": models, "services": services, "parts": int(cfg.setting("max_tasks")),
+                "notes": cfg.team_notes if user["admin"] else []}
+
+    @app.post("/api/team/services")
+    def add_service(label: str = Body(), address: str = Body(), private: bool = Body(False), needs_key: bool = Body(True),
+                    user: dict = Depends(admin)):
+        label = one_line(label, 40)
+        if not slug(label):
+            raise HTTPException(400, "Give the service a name with letters or numbers.")
+        try:
+            address = check_address(address)
+        except TeamError as e:
+            raise HTTPException(400, str(e))
+        cfg.refresh()
+        name = free_name("my-" + slug(label).removeprefix("my-"), cfg.providers)
+        forget_keys(name)  # a service gets its own new key, never one left over from an older service with this name
+        change_team(lambda t: t["providers"].update({name: {"label": label, "base_url": address, "private": private, "needs_key": needs_key}}))
+        return {"ok": True, "id": name}
+
+    def forget_keys(provider: str) -> None:
+        db.set_shared_key(provider, "")
+        db.run("DELETE FROM keys WHERE provider=?", provider)
+
+    @app.delete("/api/team/services/{name}")
+    def remove_service(name: str, user: dict = Depends(admin)):
+        def edit(t):
+            if t["providers"].pop(name, None) is None:
+                raise TeamError("Only services you added can be removed.")
+            gone = [n for n, m in t["models"].items() if m.get("provider") == name]
+            for n in gone:
+                del t["models"][n]
+            for a in t["agents"].values():
+                if a.get("model") in gone:
+                    a["model"] = None
+        change_team(edit)
+        forget_keys(name)
+        return {"ok": True}
+
+    @app.get("/api/team/services/{name}/models")
+    async def offered(name: str, user: dict = Depends(admin)):
+        """The models a service says it has, to pick from."""
+        key_service(name, user)
+        key = key_of(name, user)
+        if key is None:
+            raise HTTPException(400, "Connect this service first, under AI services.")
+        return {"models": await pool.offered(name, key), "have": [m["id"] for m in cfg.models.values() if m["provider"] == name]}
+
+    @app.post("/api/team/models")
+    async def add_model(provider: str = Body(), model: str = Body(), name: str = Body(""), jobs: list[str] = Body([]),
+                        first: bool = Body(True), good_for: str | None = Body(None), user: dict = Depends(admin)):
+        """Asks the model for one word before adding it, so a wrong name is noticed now and not in the middle of a question."""
+        key_service(provider, user)
+        model = model.strip()
+        if not model or len(model) > 200 or re.search(r"\s", model):
+            raise HTTPException(400, "Write the model's id the way the service does, such as qwen/qwen3.8-27b.")
+        if any(m["provider"] == provider and m["id"] == model for m in cfg.models.values()):
+            raise HTTPException(400, "Swarmer already has this model.")
+        if good_for not in (None, "speed", "care") or any(j not in JOBS for j in jobs):
+            raise HTTPException(400, "Choose the jobs from the list.")
+        key = key_of(provider, user)
+        if key is None:
+            raise HTTPException(400, "Connect this service first, under AI services.")
+        spot = ("test", user["id"])
+        if too_many(spot, 20, 300):
+            raise HTTPException(429, "Too many tests. Wait 5 minutes.")
+        tries[spot].append(time.monotonic())
+        works, tools_work, message = await pool.try_model(provider, key, model)
+        if not works:
+            raise HTTPException(400, message)
+        new = free_name(slug(name or model.split("/")[-1]) or "model", cfg.models)
+        change_team(lambda t: t["models"].update({new: {
+            "provider": provider, "id": model, "name": one_line(name, 60) or model.split("/")[-1], "jobs": list(dict.fromkeys(jobs)),
+            "first": first, "good_for": good_for, "tools": tools_work}}))
+        return {"ok": True, "id": new, "tools": tools_work, "message": message}
+
+    @app.put("/api/team/models/{name}")
+    def change_model(name: str, jobs: list[str] = Body(), first: bool = Body(True), user: dict = Depends(admin)):
+        if any(j not in JOBS for j in jobs):
+            raise HTTPException(400, "Choose the jobs from the list.")
+
+        def edit(t):
+            if name not in t["models"]:
+                raise TeamError("Only models you added can be changed here.")
+            t["models"][name].update(jobs=list(dict.fromkeys(jobs)), first=first)
+        return change_team(edit)
+
+    @app.delete("/api/team/models/{name}")
+    def remove_model(name: str, user: dict = Depends(admin)):
+        def edit(t):
+            if t["models"].pop(name, None) is None:
+                raise TeamError("Only models you added can be removed.")
+            for a in t["agents"].values():
+                if a.get("model") == name:
+                    a["model"] = None
+        return change_team(edit)
+
+    @app.put("/api/team/agents/{name}")
+    def save_agent(name: str, about: str = Body(), instructions: str = Body(""), like: str = Body("thinker"),
+                   model: str | None = Body(None), new: bool = Body(False), user: dict = Depends(admin)):
+        cfg.refresh()
+        name, about = slug(name), one_line(about, 200)
+        if not name or not about:
+            raise HTTPException(400, "Give the agent a name, and say what it's for.")
+        if name in cfg.roles and (new or name not in cfg.agents):
+            raise HTTPException(400, f"Someone here is already called {name}. Choose another name.")
+        if like not in WORKERS or (model and model not in cfg.models):
+            raise HTTPException(400, "Choose from the list.")
+        if len(instructions) > 4000:
+            raise HTTPException(400, "Keep the instructions under 4,000 characters.")
+        change_team(lambda t: t["agents"].update({name: {"about": about, "instructions": instructions.strip(), "like": like, "model": model or None}}))
+        return {"ok": True, "id": name}
+
+    @app.delete("/api/team/agents/{name}")
+    def remove_agent(name: str, user: dict = Depends(admin)):
+        def edit(t):
+            if t["agents"].pop(name, None) is None:
+                raise TeamError("Only agents you added can be removed.")
+        return change_team(edit)
+
+    @app.put("/api/team/parts")
+    def set_parts(parts: int = Body(embed=True), user: dict = Depends(admin)):
+        if not 2 <= parts <= 8:
+            raise HTTPException(400, "Choose a number from 2 to 8.")
+        return change_team(lambda t: t.update(parts=parts))
 
     def tidy_key(key: str) -> str:
         key = key.strip()

@@ -1,0 +1,70 @@
+/* Plugins and Apps in Settings, and the list of skills in the question box. */
+.p-list:empty { display: none; }
+.p-list > * + *, .p-fold > * + * { margin-top: .8rem; }
+.p-name, .p-key, .p-address code, .p-steps code, .settings .soft code { font-family: var(--mono); overflow-wrap: anywhere; }
+.row .about .p-name { font-size: 1rem; }
+.p-sub, .p-card h3, .p-fresh h3 { font: 600 1.0625rem/1.4 var(--font); }
+.settings > .p-sub { margin-top: 1.8rem; }
+.p-steps { list-style: decimal; padding-left: 1.4rem; display: grid; gap: .4rem; }
+.p-steps li::marker { color: var(--soft); }
+.p-steps code, .settings .soft code { font-size: .9375em; background: var(--sunk); padding: .1em .35em; }
+
+.p-skill .about { flex-basis: 14rem; }
+.p-do { display: flex; align-items: center; gap: .6rem; }
+.p-do .quiet { padding: 0 .5rem; }
+.p-switch { display: flex; align-items: center; min-height: 44px; cursor: pointer; }
+.p-switch input { appearance: none; position: relative; width: 54px; height: 30px; margin: 0; flex: none; background: var(--sunk); border: 2px solid var(--soft); cursor: inherit; }
+.p-switch input::before { content: ""; position: absolute; left: 4px; top: 4px; width: 18px; height: 18px; background: var(--soft); transition: transform .15s; }
+.p-switch input:checked { background: var(--green); border-color: var(--green); }
+.p-switch input:checked::before { background: var(--card); transform: translateX(24px); }
+.p-tool { min-height: 54px; }
+.p-tool .about b::first-letter { text-transform: uppercase; }
+.p-asks { flex: none; font-style: normal; font-weight: 600; font-size: .9375rem; color: var(--brown); }
+
+.p-cards { display: grid; gap: 12px; }
+.p-card { padding: .9rem 1.1rem; border: 2px solid var(--line); background: var(--card); min-width: 0; }
+.p-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem 1rem; }
+.p-head h3 { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.p-state { display: inline-flex; align-items: baseline; gap: .5rem; font-weight: 600; font-size: .9375rem; }
+.p-state i { width: 9px; height: 9px; flex: none; background: var(--c, var(--soft)); }
+.p-problem { margin-top: .4rem; color: var(--bad); overflow-wrap: anywhere; }
+.p-fold summary { display: flex; align-items: center; gap: .6rem; min-height: 44px; font-weight: 600; cursor: pointer; list-style: none; }
+.p-fold summary::-webkit-details-marker { display: none; }
+.p-fold summary::before { content: ""; width: 8px; height: 8px; flex: none; margin: 0 .2rem; border: solid var(--soft); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.p-fold[open] > summary::before { transform: rotate(45deg); }
+.p-card .p-fold { margin-bottom: -.5rem; }
+.p-card .p-fold .rows { margin-top: 0; }
+.p-setup { border: 2px solid var(--line); padding: .3rem 1.1rem; }
+.p-setup[open] { padding-bottom: 1.1rem; }
+
+.p-fresh { position: relative; display: grid; gap: .7rem; justify-items: start; padding: 1.1rem; border: 2px solid var(--select); background: var(--card); }
+.p-key { width: 100%; padding: .7rem .85rem; background: var(--sunk); user-select: all; }
+.p-make { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem; }
+.p-make .field { flex: 1 1 16rem; max-width: 26rem; }
+.p-make .btn { min-height: 48px; }
+.p-address { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem; }
+.p-address code { flex: 0 1 auto; min-width: 0; padding: .6rem .85rem; background: var(--sunk); user-select: all; }
+
+.p-dialog { width: min(46rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); }
+.p-dialog > * + * { margin-top: 1rem; }
+.p-text, .p-write { font: .9375rem/1.55 var(--mono); background: var(--sunk); border: 2px solid var(--line); padding: .8rem; }
+.p-text { max-height: 60dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 0; }
+.p-write { display: block; width: 100%; min-height: 8rem; max-height: 50dvh; resize: vertical; }
+.p-write:focus { border-color: var(--select); outline: none; }
+.p-left { margin-right: auto; }
+
+/* Skills that match what was typed after the slash. It lies over the buttons beside Ask, so nothing moves and Ask stays in view. */
+.p-menu { position: fixed; z-index: 5; overflow: hidden auto; overscroll-behavior: contain; background: var(--raised); border: 2px solid var(--select); scrollbar-color: var(--line) transparent; }
+.p-menu [role="option"] { min-height: 44px; padding: .5rem .9rem; line-height: 1.4; cursor: pointer; overflow-wrap: anywhere; }
+.p-menu [role="option"] + [role="option"] { border-top: 1px solid var(--line); }
+.p-menu [aria-selected="true"] { background: var(--sunk); box-shadow: inset 4px 0 var(--select); }
+.p-menu .p-name { margin-right: .6rem; font-weight: 600; }
+.p-menu .p-hint { color: var(--soft); font-size: .9375rem; }
+.p-menu .p-about { display: block; color: var(--soft); font-size: 1rem; }
+@media (hover: hover) { .p-menu [role="option"]:hover { background: var(--sunk); } .p-fold summary:hover { color: var(--blue); } }
+
+@media (max-width: 700px) {
+  .p-skill .about { flex: 1 1 calc(100% - 5rem); } .p-skill .p-do { order: 3; flex: 1 0 100%; margin: -.5rem 0 0 -.5rem; }
+  .p-skill .p-switch { align-self: flex-start; } .p-skill .about { flex-basis: 0; }
+  .p-setup { padding-inline: .9rem; } .p-dialog { padding: 1.1rem; }
+}

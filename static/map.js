@@ -6,16 +6,18 @@ import { calm, h, icon, svg } from "./dom.js";
 // Parts ------------------------------------------------------------------------
 
 export const ROLE_COLOUR = { coder: "violet", thinker: "blue", writer: "green", document: "brown", research: "red", easy: "pink" };
-const COLOURS = Object.values(ROLE_COLOUR);
+const COLOURS = [...Object.values(ROLE_COLOUR), "cyan"];
 
-/** Every part of a question gets its own colour. Its kind of work picks the colour, unless another part has it. */
+/** Every part gets a colour of its own while there are enough. Its kind of work picks first, then agents the owner added. */
 export function colourParts(parts) {
-  const taken = new Set();
+  const taken = new Set(), rest = [];
   for (const part of parts) {
     const wish = ROLE_COLOUR[part.role];
-    part.colour = wish && !taken.has(wish) ? wish : COLOURS.find(c => !taken.has(c)) || COLOURS[taken.size % COLOURS.length];
-    taken.add(part.colour);
+    if (wish && !taken.has(wish)) taken.add(part.colour = wish);
+    else rest.push(part);
   }
+  const free = COLOURS.filter(colour => !taken.has(colour));
+  rest.forEach((part, n) => { part.colour = free[n] || COLOURS[(n - free.length) % COLOURS.length]; });
   return parts;
 }
 

@@ -58,13 +58,20 @@ CREATE TABLE IF NOT EXISTS marks(
   chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
   starred INTEGER NOT NULL DEFAULT 0, folder TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id, chat_id));
 CREATE INDEX IF NOT EXISTS marks_chat ON marks(chat_id);
+-- Added in version 4: keys for other programs, such as VS Code. Only a fingerprint of each is kept, like a password.
+CREATE TABLE IF NOT EXISTS app_keys(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL,
+  fingerprint TEXT UNIQUE NOT NULL, ending TEXT NOT NULL, created REAL NOT NULL, used REAL);
+-- Skills that a person switched off.
+CREATE TABLE IF NOT EXISTS skills_off(
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, PRIMARY KEY(user_id, name));
 -- The number of a removed person is never given to someone new, who would inherit their files and usage.
 CREATE TABLE IF NOT EXISTS removed(user_id INTEGER PRIMARY KEY);
 CREATE TRIGGER IF NOT EXISTS remember_removed AFTER DELETE ON users BEGIN INSERT OR IGNORE INTO removed VALUES(old.id); END;
 """
 NEXT_ID = ("(SELECT 1 + MAX((SELECT COALESCE(MAX(id),0) FROM users), (SELECT COALESCE(MAX(user_id),0) FROM removed), "
            "(SELECT COALESCE(MAX(user_id),0) FROM usage)))")
-VERSION = 3
+VERSION = 4
 SESSION_DAYS = 30
 MAX_FOLDERS = 30
 
@@ -274,6 +281,37 @@ class DB:
     def count_call(self, day: str, key_tag: str, provider: str, model: str, user_id: int, shared: bool) -> None:
         self.run("INSERT INTO usage VALUES(?,?,?,?,?,?,1) ON CONFLICT DO UPDATE SET calls=calls+1",
                  day, key_tag, provider, model, user_id, int(shared))
+
+    # keys for other programs ------------------------------------------------
+    def new_app_key(self, user_id: int, name: str) -> str:
+        """The key itself is returned this one time and not stored."""
+        key = "swk-" + secrets.token_urlsafe(32)
+        self.run("INSERT INTO app_keys(user_id,name,fingerprint,ending,created) VALUES(?,?,?,?,?)", user_id, name,
+                 hashlib.sha256(key.encode()).hexdigest(), key[-4:], time.time())
+        return key
+
+    def app_keys(self, user_id: int) -> list[dict]:
+        return [dict(r) for r in self.all("SELECT id,name,ending,created,used FROM app_keys WHERE user_id=? ORDER BY id", user_id)]
+
+    def app_user(self, key: str) -> dict | None:
+        row = self.one("SELECT u.id,u.name,u.admin,k.id AS key_id,k.used FROM app_keys k JOIN users u ON u.id=k.user_id "
+                       "WHERE k.fingerprint=?", hashlib.sha256(key.encode("utf-8", "replace")).hexdigest())
+        if not row:
+            return None
+        if not row["used"] or row["used"] < time.time() - 60:  # once a minute is enough, and spares the disk
+            self.run("UPDATE app_keys SET used=? WHERE id=?", time.time(), row["key_id"])
+        return {"id": row["id"], "name": row["name"], "admin": bool(row["admin"])}
+
+    def remove_app_key(self, user_id: int, key_id: int) -> bool:
+        known = self.one("SELECT 1 AS x FROM app_keys WHERE id=? AND user_id=?", key_id, user_id)
+        self.run("DELETE FROM app_keys WHERE id=? AND user_id=?", key_id, user_id)
+        return bool(known)
+
+    def skills_off(self, user_id: int) -> set[str]:
+        return {r["name"] for r in self.all("SELECT name FROM skills_off WHERE user_id=?", user_id)}
+
+    def switch_skill(self, user_id: int, name: str, on: bool) -> None:
+        self.run("DELETE FROM skills_off WHERE user_id=? AND name=?" if on else "INSERT OR IGNORE INTO skills_off VALUES(?,?)", user_id, name)
 
     def count_tokens(self, day: str, key_tag: str, provider: str, model: str, user_id: int, sent: int, received: int) -> None:
         self.run("INSERT INTO tokens VALUES(?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET sent=sent+excluded.sent, "

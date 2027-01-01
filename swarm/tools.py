@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 
 from .config import ROOT
+from .mcp import Mcp
 
 MAX_RESULT = 12000
 NEEDS_FILES = {"read_file", "table"}
@@ -52,13 +53,15 @@ class ToolContext:
     http: httpx.AsyncClient
     links: set = field(default_factory=set)  # web addresses the model may open
     private: bool = False  # private chats can't use tools that go online
+    shared: bool = False  # others write here too, so even trusted MCP tools ask first
 
 
 class Tools:
-    def __init__(self, folder: Path | None = None):
+    def __init__(self, folder: Path | None = None, data: Path | None = None):
         self.folder = Path(folder or ROOT / "plugins")
         self.plugins: dict = {}
-        self.errors: dict[str, str] = {}
+        self.broken: dict[str, str] = {}
+        self.mcp = Mcp(Path(data) / "mcp.json" if data else None)  # without a data folder there are no MCP servers
         for path in sorted(self.folder.glob("*.py")):
             if path.name.startswith("_"):
                 continue
@@ -73,7 +76,27 @@ class Tools:
                     raise ValueError("run must be an async function")
                 self.plugins[module.NAME] = module
             except Exception as e:  # one broken plugin must not stop the server
-                self.errors[path.name] = f"{type(e).__name__}: {e}"
+                self.broken[path.name] = f"{type(e).__name__}: {e}"
+
+    @property
+    def errors(self) -> dict[str, str]:
+        """Problems by file name, for the owner."""
+        return {**self.broken, **({"mcp.json": self.mcp.error} if self.mcp.error else {})}
+
+    async def start(self) -> None:
+        """Once, when the app starts. Returns at once; the MCP servers' tools are looked up in the background."""
+        self.mcp.start()
+
+    async def stop(self) -> None:
+        await self.mcp.stop()
+
+    def mcp_status(self) -> list[dict]:
+        """For the plugins page. Problems can name files and programs, so only the owner may see this."""
+        return self.mcp.status()
+
+    async def mcp_refresh(self) -> None:
+        """Read mcp.json again and connect to every server in it."""
+        await self.mcp.refresh()
 
     def allowed(self, user: dict, private: bool = False) -> dict:
         return {n: p for n, p in self.plugins.items() if (user["admin"] or not getattr(p, "ADMIN_ONLY", False))
@@ -88,11 +111,12 @@ class Tools:
         if about.isascii():  # the words are English, so for other languages every tool stays
             names = {n: p for n, p in names.items() if not about or fits(getattr(p, "WHEN", WHEN.get(n)), about)}
         return [{"type": "function", "function": {"name": n, "description": p.DESCRIPTION, "parameters": p.PARAMETERS}}
-                for n, p in names.items()]
+                for n, p in names.items()] + self.mcp.schemas(user, private, about)
 
     async def run(self, name: str, arguments: str, ctx: ToolContext, approve) -> str:
         plugin = self.allowed(ctx.user, ctx.private).get(name)
-        if not plugin:
+        outside = not plugin and name in self.mcp.names
+        if not plugin and not outside:
             return f"There is no tool called {name}."
         try:
             args = json.loads(arguments or "{}")
@@ -100,6 +124,8 @@ class Tools:
                 raise ValueError
         except (ValueError, RecursionError):
             return "The tool input was not valid JSON. Try again."
+        if outside:
+            return self.cut(await self.mcp.run(name, args, ctx, approve))
         if getattr(plugin, "ASK_FIRST", False) and not await approve(name, args):
             return "The person said no to this action. Do not try it again."
         try:
@@ -111,5 +137,8 @@ class Tools:
         except Exception as e:
             traceback.print_exc()
             return f"The tool failed: {e}"
-        text = str(result)
+        return self.cut(str(result))
+
+    @staticmethod
+    def cut(text: str) -> str:
         return clean(text if len(text) <= MAX_RESULT else text[:MAX_RESULT] + "\n[cut here, the rest is too long]")

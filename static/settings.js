@@ -1,8 +1,11 @@
 // Settings. Each tab is one function that fills the sheet.
 import { api, attempt, h, loadDefaults, post, saved, session, sureButton, toast } from "./dom.js";
+import { appsTab } from "./apps.js";
 import { devicesTab } from "./devices.js";
+import { pluginsTab } from "./plugins.js";
 import { serviceList } from "./services.js";
 import { page, visit } from "./shell.js";
+import { teamTab } from "./team.js";
 import { summaryList } from "./welcome.js";
 
 const JOBS = {
@@ -41,16 +44,15 @@ const TABS = {
       return h("div", { class: "meter" }, model.limit ? `${model.used} of ${model.limit}` : `${model.used} today`, bar);
     };
     const about = model => model.blocked ? `Resting: ${model.blocked}` : model.roles.map(role => JOBS[role]).filter(Boolean).join(", ");
-    const errors = Object.entries(status.plugin_errors || {});
     return [status.config_error && h("p", { class: "notice" }, status.config_error),
       h("h2", {}, "Models"), h("p", { class: "soft" }, "What each model is good at, and its requests today. ", h("a", { href: "#/usage" }, "See everything you've used and what's left")),
       ready.length ? rows(ready.map(m => row(m.name, about(m), usage(m)))) : h("p", {}, "No models are connected yet. ", h("a", { href: "#/settings/keys" }, "Add a service first.")),
-      off.length > 0 && [h("h2", {}, "Not connected"), h("p", { class: "soft" }, "These need a key for their service."), rows(off.map(m => row(m.name, about(m))))],
-      h("h2", {}, "Tools"), h("p", { class: "soft" }, "Models can ask to use these while they work."),
-      errors.map(([file, problem]) => h("p", { class: "notice" }, `${file} couldn't be loaded. ${problem}`)),
-      rows(status.plugins.map(p => row(p.name.replace(/_/g, " "), p.about.split(". ")[0].replace(/\.$/, "") + (p.ask ? ". Asks you first." : "."))))];
+      off.length > 0 && [h("h2", {}, "Not connected"), h("p", { class: "soft" }, "These need a key for their service."), rows(off.map(m => row(m.name, about(m))))]];
   }],
 
+  team: ["Team", teamTab],
+  plugins: ["Plugins", pluginsTab],
+  apps: ["Apps", appsTab],
   devices: ["Devices", devicesTab],
 
   files: ["Files", async () => {

@@ -130,6 +130,7 @@ async def check():
     from swarm.providers import Pool
     cfg, db = Config(), DB(data_folder())
     cfg.saved_keys = db.shared_keys
+    cfg.use_team(db.folder)
     owner = db.one("SELECT id FROM users WHERE admin=1")
     own = db.get_keys(owner["id"]) if owner else {}
     pool = Pool(cfg, db)

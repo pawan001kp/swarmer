@@ -4,6 +4,7 @@
 !.env.example
 data/
 data-before-update/
+handover/
 *.db
 *.db-shm
 *.db-wal
@@ -16,7 +17,11 @@ venv/
 __pycache__/
 *.pyc
 .pytest_cache/
-.vscode/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/settings.json
+!.vscode/tasks.json
 .idea/
 .DS_Store
 Thumbs.db

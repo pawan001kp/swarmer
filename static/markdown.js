@@ -73,7 +73,7 @@ function inline(text) {
   return out;
 }
 
-function codeBlock(code, language) {
+export function codeBlock(code, language) {
   const copyButton = h("button", { type: "button", onclick: () => copy(code, copyButton) }, "Copy");
   const wrapButton = h("button", { type: "button", "aria-pressed": "false", onclick: () => {
     const on = block.classList.toggle("wrap");

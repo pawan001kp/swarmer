@@ -13,7 +13,15 @@ const TEAM = ["cyan", "violet", "green", "brown", "pink"];
 const drafts = new Map();
 export const keepDraft = (text, chatId = "new") => drafts.set(chatId, text);
 /** Another person may sign in on this page next, so nothing of this one may stay. */
-export const forgetPerson = () => { drafts.clear(); crew = null; };
+export const forgetPerson = () => { drafts.clear(); crew = null; forgetSkills(); };
+
+/** The skills this person has switched on. Asked for at the first slash, then kept while the page is open. */
+let skills = null;
+function loadSkills() {
+  const mine = skills ??= api("/skills").then(reply => reply.skills.filter(skill => skill.on), () => { if (skills === mine) skills = null; return []; });
+  return mine;
+}
+export const forgetSkills = () => { skills = null; };
 
 /** The way chosen last on this device, or else the one that fits this person's welcome answers. */
 const wayKey = () => "mode of " + session.me.name;
@@ -65,6 +73,86 @@ function teamPreview() {
 }
 
 /**
+ * The list of skills that opens when the text starts with a slash. It lies over the page between the text and `button`,
+ * so the form keeps its size. `pick` gets the name of the chosen one.
+ */
+let menus = 0;
+function skillMenu(area, button, pick) {
+  const id = `skills-${++menus}`, list = h("div", { class: "p-menu", id, role: "listbox", "aria-label": "Skills", hidden: true });
+  const told = h("span", { class: "offscreen", role: "status" });
+  let found = [], at = 0, asked = 0;
+  for (const [key, value] of Object.entries({ role: "combobox", "aria-autocomplete": "list", "aria-haspopup": "listbox", "aria-controls": id, "aria-expanded": "false" })) area.setAttribute(key, value);
+  list.addEventListener("mousedown", event => event.preventDefault()); // the text keeps the focus, and a phone its keyboard
+
+  function place() {
+    if (list.hidden) return;
+    if (!area.isConnected) return close();
+    const text = area.getBoundingClientRect(), go = button.getBoundingClientRect(), card = area.parentNode.getBoundingClientRect();
+    const beside = go.left - card.left > 320, top = text.bottom + 8, end = (beside ? innerHeight : Math.min(go.top, innerHeight)) - 8;
+    list.style.left = card.left + "px";
+    list.style.width = (beside ? Math.min(go.left - card.left - 12, 620) : card.width) + "px";
+    list.style.top = top + "px";
+    list.style.maxHeight = Math.max(100, Math.min(end - top, 340)) + "px";
+  }
+  function mark(next) {
+    at = next;
+    [...list.children].forEach((option, n) => option.setAttribute("aria-selected", String(n === at)));
+    area.setAttribute("aria-activedescendant", `${id}-${at}`);
+    const option = list.children[at]; // scrollIntoView would move the whole page too
+    if (option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop;
+    else if (option.offsetTop + option.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight;
+  }
+  function close() {
+    asked++;
+    if (list.hidden) return;
+    list.hidden = true;
+    told.textContent = "";
+    area.setAttribute("aria-expanded", "false");
+    area.removeAttribute("aria-activedescendant");
+    removeEventListener("scroll", place, true);
+    removeEventListener("resize", place);
+  }
+  /** Look at the text again, and open, change or close the list to fit it. */
+  async function look() {
+    const typed = /^\/(\S*)$/.exec(area.value)?.[1].toLowerCase();
+    if (typed === undefined) return close();
+    const mine = ++asked, all = await loadSkills();
+    if (mine !== asked || document.activeElement !== area) return;
+    found = [...all.filter(skill => skill.name.startsWith(typed)), ...all.filter(skill => skill.name.indexOf(typed) > 0)];
+    if (!found.length) return close();
+    list.replaceChildren(...found.map((skill, n) => h("div", { role: "option", id: `${id}-${n}`, onclick: () => choose(n) },
+      h("span", { class: "p-name" }, "/" + skill.name), skill.hint && h("span", { class: "p-hint" }, skill.hint), h("span", { class: "p-about" }, skill.about))));
+    if (list.hidden) {
+      list.hidden = false;
+      area.setAttribute("aria-expanded", "true");
+      addEventListener("scroll", place, true); // also when something around the form scrolls
+      addEventListener("resize", place);
+    }
+    told.textContent = found.length === 1 ? "1 skill" : `${found.length} skills`;
+    place();
+    mark(0);
+  }
+  const choose = n => { const { name } = found[n]; close(); pick(name); };
+  area.addEventListener("focus", look);
+  area.addEventListener("blur", close);
+  return {
+    parts: [list, told], look, place, close,
+    /** True when the key was for the list. */
+    key(event) {
+      if (list.hidden || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+      if (event.key === "ArrowDown") mark((at + 1) % found.length);
+      else if (event.key === "ArrowUp") mark((at + found.length - 1) % found.length);
+      else if (event.key === "Enter" || event.key === "Tab") choose(at);
+      else if (event.key === "Escape") close();
+      else return false;
+      event.preventDefault();
+      event.stopPropagation();
+      return true;
+    },
+  };
+}
+
+/**
  * The form. `chat` is the chat this question belongs to, or null for a new one. `reply` is true when the
  * models asked the person something first and are waiting for their answer.
  */
@@ -73,8 +161,9 @@ export function askForm({ chat = null, reply = false, placeholder, onSent, onCan
   // null means "not touched": then the server decides, and people who like a challenge get one for plans and ideas.
   let isPrivate = mustBePrivate, challenge = reply || null, busy = false;
 
-  const area = h("textarea", { rows: "1", "aria-label": "Your question", placeholder, oninput: () => { drafts.set(key, area.value); fit(); } });
+  const area = h("textarea", { rows: "1", "aria-label": "Your question", placeholder, oninput: () => { drafts.set(key, area.value); fit(); menu.look(); } });
   const button = h("button", { class: "go" }, reply ? "Reply" : "Ask");
+  const menu = skillMenu(area, button, name => set(`/${name} `));
   const preview = chat ? null : teamPreview(), key = chat?.id ?? "new";
   let replaced = null; // the draft that an edited question pushed aside
   const hint = h("p", { class: "hint" });
@@ -91,6 +180,7 @@ export function askForm({ chat = null, reply = false, placeholder, onSent, onCan
     area.dataset.size = area.value.length > 220 || area.value.split("\n").length > 4 ? "small" : area.value.length > 70 ? "medium" : "large";
     area.style.height = "auto";
     area.style.height = area.scrollHeight + "px";
+    menu.place();
   }
 
   function paint() {
@@ -127,6 +217,7 @@ export function askForm({ chat = null, reply = false, placeholder, onSent, onCan
     const text = area.value.trim();
     if (!text) return area.focus();
     if (busy) return;
+    menu.close();
     busy = button.disabled = true;
     try {
       const { chat_id } = await post("/ask", { text, mode: chosenWay(), chat_id: chat?.id ?? null, private: isPrivate, challenge });
@@ -146,10 +237,12 @@ export function askForm({ chat = null, reply = false, placeholder, onSent, onCan
     fit();
     area.focus();
     area.setSelectionRange(text.length, text.length);
+    menu.look();
   }
 
   area.value = drafts.get(key) || "";
   area.addEventListener("keydown", event => {
+    if (menu.key(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !touch) { event.preventDefault(); send(); }
     if (event.key === "Escape" && onCancel) close();
   });
@@ -157,7 +250,7 @@ export function askForm({ chat = null, reply = false, placeholder, onSent, onCan
     h("div", { class: "choices" }, ways, privately, questionMe,
       h("button", { type: "button", class: "toggle", onclick: () => file.click() }, icon("clip"), "Add a file"), file,
       onCancel && h("button", { type: "button", class: "toggle", onclick: close }, "Close"), h("span", { class: "gap" }), button),
-    hint);
+    hint, menu.parts);
   const el = h("form", { class: "ask", onsubmit: event => { event.preventDefault(); send(); } }, card, preview?.el);
   paint();
   requestAnimationFrame(fit);

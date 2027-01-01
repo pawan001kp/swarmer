@@ -10,6 +10,11 @@
 - **Chats:** stars for the important ones, folders, search inside messages, and download as a file.
 - **Devices:** the server's state, the address for other devices and a QR code for the phone, in Settings. `setup/` has one file each for the server laptop, the main laptop and the phone.
 - Listen to an answer, and edit a question and ask it again.
+- **Team:** the agents shown like staff, with their roles and models. Hire your own agents, add new models and services, and set how many work at once, all in Settings. `@name` asks one agent directly.
+- **VS Code and other programs** can use Swarmer as their AI model, with a key made in Settings, under Apps.
+- **Skills:** `/review`, `/debug`, `/explain-code` and five more, in the SKILL.md format that Claude Code uses. Add your own in Settings or in `data/skills`.
+- **MCP servers:** the tool plugins that Claude Code and VS Code use, listed in `data/mcp.json`.
+- `setup/SERVER-LAPTOP-update.sh` gets a new version on the server laptop and keeps your chats and keys.
 - New plugins: Wikipedia, research papers, weather, currencies, GitHub projects, dates, units and tables.
 - `bench.py` compares the team with one model working alone.
 
