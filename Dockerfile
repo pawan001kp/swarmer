@@ -7,7 +7,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
 COPY . .
 
-# Swarm runs as an ordinary user, who can write only to /data.
+# Swarmer runs as an ordinary user, who can write only to /data.
 RUN useradd --uid 1000 --no-create-home swarm && mkdir /data && chown swarm:swarm /data
 USER swarm
 VOLUME /data

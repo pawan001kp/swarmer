@@ -104,7 +104,7 @@ export async function connectPage() {
     h("h2", { class: "question" }, works ? "You can start asking now" : "Connect an AI service"),
     h("p", {}, works
       ? `${plural(ready, "model")} can answer. Every service you add gives the team more models and more free questions a day.`
-      : "Swarm asks AI models that run at these services. Each gives you a free key. It works like a password, so keep it to yourself. One is enough to start, and you can add more later."),
+      : "Swarmer asks AI models that run at these services. Each gives you a free key. It works like a password, so keep it to yourself. One is enough to start, and you can add more later."),
     works && h("p", {}, h("a", { class: "btn", href: "#/" }, "Start asking")),
     serviceList(status, async () => { if (stamp === visit.now) { visit.now++; await connectPage(); } }, { openFirst: !works }),
     !works && h("p", {}, h("a", { href: "#/" }, "Skip for now"))) });

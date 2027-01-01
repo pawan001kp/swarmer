@@ -1,19 +1,21 @@
-# Swarm
+<img src="docs/images/logo.svg" alt="" width="96">
 
-Swarm is an AI server you run on your own computer and open in the browser, from that computer or your phone. It splits a big question between several free AI models that work at the same time, has code read by a second model, and puts the parts together into one answer.
+# Swarmer
 
-![Swarm on a laptop](docs/images/laptop.png)
+Swarmer is an AI server you run on your own computer and open in the browser, from that computer or your phone. It splits a big question between several free AI models that work at the same time, has code read by a second model, and puts the parts together into one answer.
 
-<img src="docs/images/phone.png" alt="Swarm on a phone" width="300">
+![Swarmer on a laptop](docs/images/laptop.png)
+
+<img src="docs/images/phone.png" alt="Swarmer on a phone" width="300">
 
 ## Install
 
 You need [Python](https://www.python.org/downloads/) 3.10 or newer, about 300 MB of disk space, and an internet connection. You don't need to know how to program.
 
-**1. Download Swarm.** On this project's GitHub page, choose **Code**, then **Download ZIP**, and extract the ZIP. Or, with Git (replace `YOUR-USERNAME` with the account in this page's address):
+**1. Download Swarmer.** On this project's GitHub page, choose **Code**, then **Download ZIP**, and extract the ZIP. Or, with Git (replace `YOUR-USERNAME` with the account in this page's address):
 
 ```
-git clone https://github.com/YOUR-USERNAME/swarm.git
+git clone https://github.com/YOUR-USERNAME/swarmer.git
 ```
 
 **2. Start it.**
@@ -22,7 +24,7 @@ git clone https://github.com/YOUR-USERNAME/swarm.git
 - **Mac:** double-click `start.command`. If macOS refuses to open it, open the Terminal app, type `bash` and a space, drag `start.sh` into the window and press Enter.
 - **Linux:** open a terminal in the folder and run `./start.sh`.
 
-The first start installs what Swarm needs into its own folder, usually in a minute or two. Later starts take a few seconds.
+The first start installs what Swarmer needs into its own folder, usually in a minute or two. Later starts take a few seconds.
 
 **3. Use the page that opens.** If it doesn't open, go to the address shown in the window, normally `http://localhost:8080`. The page takes you through three things:
 
@@ -30,7 +32,7 @@ The first start installs what Swarm needs into its own folder, usually in a minu
 2. A few questions about how you'd like answers. You can skip them.
 3. A free key from at least one AI service. The page links to each service and tests your key. More services mean more models and more free questions a day. Cloudflare is the exception: it also needs your account ID, which only goes in the `.env` file (see [.env.example](.env.example)), so start with another service.
 
-Leave the window open while you use Swarm. Press Ctrl + C in it to stop.
+Leave the window open while you use Swarmer. Press Ctrl + C in it to stop.
 
 ### Docker instead
 
@@ -41,10 +43,20 @@ docker compose logs
 
 The second command shows the setup code, which the page asks for the first time. Accounts and chats are kept in a Docker volume. To use Ollama on the same computer, change its address in `config/models.json`, because `127.0.0.1` there means the container itself.
 
+## Which file is for which device
+
+| Device | File in `setup/` |
+|---|---|
+| The laptop that runs Swarmer all day | `SERVER-LAPTOP-setup.sh` (Linux) |
+| The laptop you work on | `MAIN-LAPTOP-open-swarmer.bat` (Windows) or `.sh` (Mac, Linux) |
+| Your phone | `PHONE-read-me.md` |
+
 ## Use it from your phone
 
 - **On the same Wi-Fi:** open the address the window shows under "On the same Wi-Fi". If the page doesn't load, the computer's firewall is probably blocking it.
 - **From anywhere:** install [Tailscale](https://tailscale.com) on both devices, sign in to the same account, and use the Tailscale address the window shows.
+
+Your chats are stored on the computer that runs Swarmer, so every device you sign in on shows the same ones. Ask on the phone and the answer appears on the laptop within a few seconds, without reloading.
 
 In the phone's browser menu, choose **Add to Home screen** to get an icon. Don't open a port on your router: the connection is plain http, which others could read. [SECURITY.md](SECURITY.md) explains this.
 
@@ -66,7 +78,7 @@ flowchart LR
     J --> S
 ```
 
-Each kind of work (code, writing, research and so on) has a list of models. Swarm picks one that has room left in its free limit, and if that model fails, the next one takes over. A part that needs another part waits for it, and the rest run at the same time.
+Each kind of work (code, writing, research and so on) has a list of models. Swarmer picks one that has room left in its free limit, and if that model fails, the next one takes over. A part that needs another part waits for it, and the rest run at the same time.
 
 You can choose how each question is handled:
 
@@ -80,15 +92,23 @@ You can choose how each question is handled:
 
 ### How the welcome questions are chosen
 
-The questions are not a fixed list. After each answer, Swarm works out for every question left how different its possible answers would make the setup, counting likely answers more. It asks the one that matters most, and stops when none would change much, after 8 at the latest. Someone who says they write code isn't asked whether technical words are fine. This is plain arithmetic on your own computer, with no AI involved, and the same answers always lead to the same questions. The explanation and the formula are at the top of `swarm/onboarding.py`.
+The questions are not a fixed list. After each answer, Swarmer works out for every question left how different its possible answers would make the setup, counting likely answers more. It asks the one that matters most, and stops when none would change much, after 8 at the latest. Someone who says they write code isn't asked whether technical words are fine. This is plain arithmetic on your own computer, with no AI involved, and the same answers always lead to the same questions. The explanation and the formula are at the top of `swarm/onboarding.py`.
 
 The answers change the tone, length and language of replies, which models come first, and how much is checked. You can see them and clear them in Settings, under About you.
 
+### What you've used
+
+**Usage**, at the top of the page, shows the requests used and left today for every model, with tokens and the last seven days. Swarmer counts them as it works, so this costs no extra requests. Services don't all publish a daily number; those show what you've used only.
+
+### Is the team worth it?
+
+`venv/bin/python bench.py` compares the team with one model doing every part in turn, using pretend models at a fixed speed. It measures time, requests and tokens. It can't measure how good the answers are.
+
 ## Add a model or a plugin
 
-Models are listed in `config/models.json`. Edit it while Swarm runs, and the change is picked up. A plugin is one Python file in `plugins/` that gives models a new ability, such as reading a web page. [CONTRIBUTING.md](CONTRIBUTING.md) shows both step by step.
+Models are listed in `config/models.json`. Edit it while Swarmer runs, and the change is picked up. A plugin is one Python file in `plugins/` that gives models a new ability, such as reading a web page. [CONTRIBUTING.md](CONTRIBUTING.md) shows both step by step.
 
-Services rename models, move their sign-up pages and change their free limits often, so some of what is in that file will be out of date. If you notice something wrong, please open an issue or a pull request. To test your keys and see which model names no longer exist, run this in the Swarm folder:
+Services rename models, move their sign-up pages and change their free limits often, so some of what is in that file will be out of date. If you notice something wrong, please open an issue or a pull request. To test your keys and see which model names no longer exist, run this in the Swarmer folder:
 
 ```
 venv/bin/python manage.py check
@@ -100,14 +120,14 @@ To use a model on your own computer, install [Ollama](https://ollama.com) and ru
 
 ## Privacy
 
-- Accounts, chats, files and keys are stored on the computer Swarm runs on, in the `data` folder. Swarm itself reports nothing to anyone.
+- Accounts, chats, files and keys are stored on the computer Swarmer runs on, in the `data` folder. Swarmer itself reports nothing to anyone.
 - Questions, and the files and chat history needed to answer them, are sent to the AI services you connect. Some free tiers may use them to train models or let people review them. Don't send anything you wouldn't want a stranger to read.
 - Private mode uses only services marked `"private": true` in `config/models.json`: Groq and your own Ollama model, unless you change it. That mark is a judgement, so read the service's terms yourself.
 - People you add get their own chats, but these are stored on your computer, and whoever controls it can read them. Tell them.
 
 ## Honest limits
 
-- Answers can be wrong, even after a second model has checked them. Swarm never runs the code it writes, so test it yourself.
+- Answers can be wrong, even after a second model has checked them. Swarmer never runs the code it writes, so test it yourself.
 - Splitting is meant for big questions with separate parts. For a short question it only adds waiting, so Auto uses one model for those.
 - Free tiers have small daily limits, change without notice, and are sometimes busy. This is not for anything that must always work.
 - **Use your own accounts and keys.** Free tiers have different terms, and some don't allow sharing a key, business use or several accounts. If you add friends, ask them to add their own keys in Settings. Before you share yours, check that the service allows it.
@@ -115,11 +135,11 @@ To use a model on your own computer, install [Ollama](https://ollama.com) and ru
 
 ## Look after it
 
-- **Back up** the `data` folder while Swarm is stopped, and `.env` if you made one. Keep both private. Without `data/secret.key`, saved keys can't be read.
+- **Back up** the `data` folder while Swarmer is stopped, and `.env` if you made one. Keep both private. Without `data/secret.key`, saved keys can't be read.
 - **Update** by replacing the program files with the new version and starting it again. Keep `data`, `.env`, and your own changes in `config` and `plugins`.
 - **Forgotten password:** run `manage.py password` the same way as `manage.py check` above.
 - **Another port:** make a file called `.env` in the folder with the line `SWARM_PORT=8090`. [.env.example](.env.example) lists the other settings.
-- **Keep it running on Linux:** `bash install-service.sh` starts Swarm with the computer.
+- **Keep it running on Linux:** `bash install-service.sh` starts Swarmer with the computer.
 - **Uninstall** by deleting the folder. If you used `install-service.sh`, run `bash install-service.sh remove` first.
 
 ## Run the tests
@@ -133,6 +153,10 @@ python3 .github/start_check.py
 ```
 
 The last one installs a fresh copy in a temporary folder and starts it the way a new person would. It needs port 8080 to be free. On GitHub, all of them are set to run on Windows, Mac and Linux for every change.
+
+## Ideas
+
+[IDEAS.md](IDEAS.md) lists what could come next.
 
 ## Licence
 

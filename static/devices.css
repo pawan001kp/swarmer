@@ -1,0 +1,44 @@
+/* The line from this device to the AI services, and the Devices tab. */
+.d-line { container: d-line / inline-size; display: flex; align-items: center; gap: .5rem; width: 100%; min-width: 0; min-height: 28px; font-size: .9375rem; line-height: 1.4; color: var(--soft); white-space: nowrap; }
+.d-point { display: flex; align-items: center; gap: .45rem; flex: none; }
+.d-point > i { width: 7px; height: 7px; flex: none; background: var(--d); }
+.d-here { --d: var(--cyan); } .d-server { --d: var(--ink); } .d-away { --d: var(--pink); }
+.d-server { flex: 0 1 auto; min-width: 3.5rem; }
+.d-name { overflow: hidden; text-overflow: ellipsis; }
+.d-trip { font-variant-numeric: tabular-nums; }
+.d-trip:empty { display: none; }
+.d-kind { display: inline-block; }
+.d-short { display: none; }
+.d-wire { position: relative; flex: 1 1 1rem; min-width: .75rem; max-width: 12rem; height: 5px; overflow: hidden; }
+.d-wire::before { content: ""; position: absolute; inset: 2px 0 auto; height: 1px; background: var(--line); }
+.d-wire > i { position: absolute; inset: 0; visibility: hidden; }
+.d-wire > i::before { content: ""; position: absolute; left: 0; top: 0; width: 5px; height: 5px; background: var(--cyan); }
+.d-server + .d-wire > i::before { background: var(--pink); }
+.d-busy .d-wire > i { visibility: visible; animation: d-travel 2.4s linear infinite; }
+.d-busy .d-server + .d-wire > i { animation-name: d-travel-on; }
+@keyframes d-travel { 0% { transform: translateX(-5px); } 50%, 100% { transform: translateX(100%); } }
+@keyframes d-travel-on { 0%, 50% { transform: translateX(-5px); } 100% { transform: translateX(100%); } }
+@container d-line (max-width: 27rem) {
+  .d-point { gap: .35rem; }
+  .d-wire { flex-basis: .75rem; margin: 0 -.2rem; }
+  .d-this, .d-name { display: none; }
+  .d-short { display: inline; }
+  .d-server { flex: none; }
+  .d-kind::first-letter { text-transform: uppercase; }
+}
+@container d-line (max-width: 19.5rem) { .d-ai { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .d-busy .d-wire > i, .d-busy .d-server + .d-wire > i { animation: none; visibility: hidden; }
+  .d-busy .d-wire::before { background: var(--cyan); }
+}
+
+.settings > h2 + .d-facts { margin-top: .7rem; }
+.d-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); gap: .6rem; margin: 0; }
+.d-facts > div { padding: .8rem 1rem; border: 2px solid var(--line); background: var(--raised); min-width: 0; }
+.d-facts dt { color: var(--soft); font-size: .9375rem; }
+.d-facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.d-place { display: flex; flex-wrap: wrap; gap: 1.2rem; align-items: center; padding: 1rem; border: 2px solid var(--line); background: var(--raised); }
+.d-place > div { flex: 1 1 14rem; min-width: 0; display: grid; gap: .4rem; justify-items: start; }
+.d-place h3 { font: 600 1.0625rem/1.4 var(--font); }
+.d-qr { width: 168px; height: 168px; flex: none; background: #fff; }
+.d-address { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; overflow-wrap: anywhere; }

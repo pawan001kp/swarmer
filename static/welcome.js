@@ -1,13 +1,13 @@
 // The first minutes: creating the owner, signing in, and the short welcome questions.
 import { forgetWay } from "./ask.js";
 import { api, attempt, h, icon, loadDefaults, post, session } from "./dom.js";
-import { colourParts, journeyMap } from "./map.js";
+import { board, colourParts, trail } from "./map.js";
 import { connected } from "./services.js";
 import { page, visit } from "./shell.js";
 
-/** The map explains what Swarm does by doing it once: one question, three models, one answer. */
+/** The map explains what Swarmer does by doing it once: one question, three models, one answer. */
 function example() {
-  const map = journeyMap({ onStop() {}, onPart() {}, onLast() {} });
+  const map = board({ still: true });
   const parts = colourParts([
     { id: "t1", title: "Write the code", model: "One model", role: "coder" },
     { id: "t2", title: "Explain it", model: "Another model", role: "writer" },
@@ -15,10 +15,10 @@ function example() {
   ]);
   const show = done => {
     parts.forEach((part, n) => { part.status = n < done ? "done" : "working"; });
-    map.show({ stops: [{ label: "", parts, status: "working", disabled: true }], current: 0, last: { label: "", enabled: done === 3 } });
+    map.show(stop, { status: done === 3 ? "done" : "waiting", text: done === 3 ? "All three parts, checked and joined." : "" });
   };
+  const stop = { heading: "Your question", label: "Build a login page and explain how it keeps passwords safe", parts };
   show(0);
-  map.setOpen(true, { now: true });
   map.el.setAttribute("aria-label", "One question is split between several models, and their work becomes one answer");
   [1, 2, 3].forEach(n => setTimeout(() => show(n), 900 + n * 800));
   return map.el;
@@ -26,12 +26,12 @@ function example() {
 
 function gate({ title, intro, fields, button, action }) {
   const problem = h("p", { class: "message bad", role: "alert" }), go = h("button", { class: "btn" }, button);
-  page({ title, heading: "", home: false, kind: "gate", band: example(), sheet: h("form", { class: "text stack", onsubmit: async event => {
+  page({ title, heading: "", home: false, kind: "gate", sheet: h("div", { class: "gate-grid" }, h("form", { class: "text stack", onsubmit: async event => {
     event.preventDefault();
     go.disabled = true;
     problem.textContent = "";
     try { await action(); } catch (error) { problem.textContent = error.message; } finally { go.disabled = false; }
-  } }, h("h2", { class: "question" }, title), intro && h("p", {}, intro), fields, problem, h("p", {}, go)) });
+  } }, h("h2", { class: "question" }, title), intro && h("p", {}, intro), fields, problem, h("p", {}, go)), example()) });
 }
 const nameInput = () => h("input", { name: "username", autocomplete: "username", required: true, autocapitalize: "none", maxlength: "30" });
 
@@ -54,10 +54,10 @@ function signInPage(start) {
 function setupPage(start, codeRequired) {
   const name = nameInput(), password = h("input", { type: "password", name: "password", autocomplete: "new-password", required: true, minlength: "8" });
   const code = h("input", { name: "code", autocomplete: "one-time-code", autocapitalize: "none", spellcheck: "false", required: true });
-  gate({ title: "Set up Swarm", button: "Create my account",
-    intro: "You're the first person here, so you'll be the owner. Your account and chats are stored on the computer that runs Swarm.",
+  gate({ title: "Set up Swarmer", button: "Create my account",
+    intro: "You're the first person here, so you'll be the owner. Your account and chats are stored on the computer that runs Swarmer.",
     fields: [h("label", { class: "field" }, "Your name", name), h("label", { class: "field" }, "Choose a password, 8 or more characters", password),
-      codeRequired && h("label", { class: "field" }, "Setup code", code, h("small", {}, "It's printed in the window where Swarm was started."))],
+      codeRequired && h("label", { class: "field" }, "Setup code", code, h("small", {}, "It's printed in the window where Swarmer was started."))],
     action: async () => {
       try { await post("/setup", { name: name.value, password: password.value, ...(codeRequired && { code: code.value.trim() }) }); } catch (error) {
         const now = await api("/setup").catch(() => null);
@@ -75,7 +75,7 @@ export async function welcomePage() {
   const stamp = visit.now, again = session.me.onboarded !== false;
   const answered = []; // { question, value, label }
   const answers = () => Object.fromEntries(answered.map(a => [a.question.id, a.value]));
-  const map = journeyMap({ onStop: n => { const step = answered[n]; answered.length = n; ask(step.question, step.value); }, onPart() {}, onLast() {} });
+  const map = trail({ onStop: n => { const step = answered[n]; answered.length = n; ask(step.question, step.value); }, });
   const body = h("div", { class: "text" });
   let expected = 5, busy = false;
 
@@ -162,7 +162,7 @@ export async function welcomePage() {
     paintMap(true);
     const needsService = session.me.admin && status && !connected(status);
     document.querySelector(".tool.word")?.remove();
-    body.replaceChildren(h("h2", { class: "question", tabindex: "-1" }, "Here's how Swarm is set up for you"),
+    body.replaceChildren(h("h2", { class: "question", tabindex: "-1" }, "Here's how Swarmer is set up for you"),
       summaryList(reply.summary),
       h("p", { class: "soft" }, "You can change this any time in Settings, under About you."),
       h("p", {}, needsService ? h("a", { class: "btn", href: "#/connect" }, "Connect an AI service") : h("a", { class: "btn", href: "#/" }, "Start asking")));

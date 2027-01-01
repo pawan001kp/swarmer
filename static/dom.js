@@ -36,6 +36,11 @@ const ICONS = {
   people: "M9 11a3.500 3.500 0 1 0 0-7 3.500 3.500 0 0 0 0 7ZM2.500 20a6.500 6.500 0 0 1 13 0M16 4.300a3.500 3.500 0 0 1 0 6.400M18.500 14a6.500 6.500 0 0 1 3 6",
   settings: "M4 7h9M19 7h1M4 17h1M11 17h9M16 4.500v5M8 14.500v5",
   question: "M8.500 9a3.500 3.500 0 1 1 5 3.200c-1 .5-1.500 1.200-1.500 2.300M12 18.500h.01",
+  plus: "M12 6v12M6 12h12",
+  minus: "M6 12h12",
+  gauge: "M5 20v-6M12 20V5M19 20v-9",
+  canvas: "M4 5h6v5H4zM14 14h6v5h-6zM10 7.500h3.500v9",
+  text: "M5 6h14M5 11h14M5 16h9",
   tick: "M5 12.500l4.500 4.500L19 7.500",
 };
 export const icon = name => svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", class: "icon" }, svg("path", { d: ICONS[name] }));

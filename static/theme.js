@@ -1,2 +1,2 @@
-// Runs before the page is drawn, so a saved theme never flashes.
-try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch {}
+// Runs before the page is drawn, so a saved look never flashes. Black unless this device chose something else.
+try { const t = localStorage.getItem("theme"); if (t === "light" || t === "auto") document.documentElement.dataset.theme = t; } catch {}

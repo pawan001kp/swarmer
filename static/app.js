@@ -4,13 +4,16 @@
 //   #/c/ID/3           the third question of that chat
 //   #/c/ID/3/t1        what one model wrote for it
 //   #/c/ID/ask         the next question
+//   #/usage            what was used today and what is left
 //   #/settings/TAB, #/welcome, #/connect
 import { api, loadDefaults, session } from "./dom.js";
+import { forgetPerson } from "./ask.js";
 import { chatPage } from "./chat.js";
 import { homePage } from "./home.js";
 import { connectPage } from "./services.js";
 import { openSettings } from "./settings.js";
 import { $app, problemPage, visit } from "./shell.js";
+import { usagePage } from "./usage.js";
 import { entryPage, welcomePage } from "./welcome.js";
 
 async function route() {
@@ -23,6 +26,7 @@ async function route() {
   try {
     if (name === "c") await chatPage(rest[0], rest.slice(1));
     else if (name === "settings") await openSettings(rest[0]);
+    else if (name === "usage") await usagePage();
     else if (name === "welcome") await welcomePage();
     else if (name === "connect") await connectPage();
     else await homePage();
@@ -39,10 +43,11 @@ async function start() {
   await route();
 }
 
-session.onSignedOut = () => { visit.page = null; entryPage(start).catch(error => problemPage(error, () => location.reload())); };
+session.onSignedOut = () => { visit.page = null; forgetPerson(); entryPage(start).catch(error => problemPage(error, () => location.reload())); };
 addEventListener("hashchange", route);
 addEventListener("keydown", event => {
   const typing = event.target.closest?.("input, textarea, select, dialog");
+  if (event.key === "Escape" && !typing && visit.page?.back?.()) return;
   if (typing || event.key.length !== 1 || event.key === " " || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || !visit.page?.type) return;
   event.preventDefault();
   visit.page.type(event.key);

@@ -1,4 +1,4 @@
-"""The welcome interview: a few questions that fit Swarm to one person.
+"""The welcome interview: a few questions that fit Swarmer to one person.
 
 How it chooses the next question
 --------------------------------
@@ -37,7 +37,7 @@ NOTE_LIMIT = 600
 # The setup of someone who skipped every question.
 STANDARD = {"focus": "everyday", "level": "some", "tone": "straight", "length": "balanced", "language": "auto",
             "pace": "balanced", "private": False, "voice": None, "learning": None, "help": (), "code": (), "note": ""}
-# How strongly each setting changes what Swarm does.
+# How strongly each setting changes what Swarmer does.
 WEIGHTS = {"focus": 3, "level": 2.4, "tone": 2.5, "length": 2.2, "language": 2, "pace": 2.5, "private": 3, "voice": 1.5,
            "learning": 2, "help": 0.8, "code": 1}
 SCALES = {"level": ("plain", "some", "expert"), "tone": ("gentle", "straight", "challenge"),
@@ -80,18 +80,18 @@ CODE_LANGUAGES = {"python": "Python", "js": "JavaScript or TypeScript", "java": 
                   "go": "Go", "rust": "Rust", "php": "PHP", "sql": "SQL", "html": "HTML and CSS"}
 
 QUESTIONS = (
-    Question("use", "focus", "What will you mostly use Swarm for?", options=(
+    Question("use", "focus", "What will you mostly use Swarmer for?", options=(
         Option("everyday", "Everyday questions", "Advice, planning, looking things up", 3),
         Option("study", "Studying", "Coursework, exams, understanding things", 3),
         Option("code", "Writing code", "Building, fixing, reviewing", 3),
         Option("business", "Running a shop or business", "Customers, orders, planning", 2),
         Option("write", "Writing", "Articles, stories, posts, scripts", 2),
         Option("teach", "Teaching", "Lessons, exercises, explanations", 2))),
-    Question("technical", "level", "How should Swarm handle technical words?", options=(
+    Question("technical", "level", "How should Swarmer handle technical words?", options=(
         Option("some", "Explain the harder ones", None, 3, {"use:code": 0.6}),
         Option("plain", "Use everyday words only", None, 2, {"use:everyday": 3, "use:business": 3, "use:code": 0.2}),
         Option("expert", "Use them freely", "I know my field", 1, {"use:code": 14, "use:everyday": 0.5, "use:business": 0.5}))),
-    Question("tone", "tone", "If your idea has a problem, how should Swarm tell you?", options=(
+    Question("tone", "tone", "If your idea has a problem, how should Swarmer tell you?", options=(
         Option("straight", "Say it straight", "Clear and polite, no sugar", 4, {"use:business": 1.5}),
         Option("gentle", "Be gentle about it", "The same truth, said kindly", 3, {"use:study": 1.3}),
         Option("challenge", "Challenge me", "Hard questions before you agree to a plan", 2))),
@@ -130,7 +130,7 @@ QUESTIONS = (
         Option("ideas", "Coming up with ideas", None, 2, {"use:write": 8, "use:teach": 3}),
         Option("lookup", "Looking things up", None, 2, {"use:everyday": 1.5}),
         Option("code", "Code", None, 1, {"use:code": 60, "use:write": 0.2}))),
-    Question("note", "note", "Anything else Swarm should know?", kind="text",
+    Question("note", "note", "Anything else Swarmer should know?", kind="text",
              help="For example what you're working on. It's sent to the models with your questions, so leave out secrets."),
 )
 BY_ID = {q.id: q for q in QUESTIONS}
@@ -205,7 +205,7 @@ def setup(answers: dict) -> dict:
 
 # choosing the next question --------------------------------------------------------
 def gap(a: dict, b: dict) -> float:
-    """How differently Swarm would behave with these two setups."""
+    """How differently Swarmer would behave with these two setups."""
     total = 0.0
     for name, weight in WEIGHTS.items():
         x, y = a[name], b[name]
@@ -317,9 +317,9 @@ def summary(answers: dict) -> list[str]:
     s = setup(answers)
     out = []
     if "use" in answers:
-        out.append({"everyday": "Swarm is set up for everyday questions.", "study": "Swarm is set up for studying.",
-                    "code": "Swarm is set up for writing code.", "business": "Swarm is set up for running a business.",
-                    "write": "Swarm is set up for writing.", "teach": "Swarm is set up for teaching."}[s["focus"]])
+        out.append({"everyday": "Swarmer is set up for everyday questions.", "study": "Swarmer is set up for studying.",
+                    "code": "Swarmer is set up for writing code.", "business": "Swarmer is set up for running a business.",
+                    "write": "Swarmer is set up for writing.", "teach": "Swarmer is set up for teaching."}[s["focus"]])
     out.append({"plain": "Answers use everyday words.", "some": "Harder technical words are explained.",
                 "expert": "Technical words are used freely, without the basics."}[s["level"]])
     out.append({"short": "Answers are short, with details when you ask.", "balanced": "Answers are as long as they need to be.",

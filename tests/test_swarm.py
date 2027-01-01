@@ -273,7 +273,8 @@ def test_private_chat_only_uses_private_services_forever(world):
     world.ask(me, "and now?", chat=chat, private=False)
     assert {x["model"] for x in fake.log} <= {"m-b", "m-review"}
     offered = {t["function"]["name"] for x in fake.log for t in x["body"].get("tools", [])}
-    assert offered == {"calculator", "read_file", "current_time"}
+    online = {n for n, p in world.boss.tools.plugins.items() if getattr(p, "GOES_ONLINE", True)}
+    assert "calculator" in offered and "web_search" in online and not offered & online
 
 
 def test_private_never_leaks_when_private_models_are_down(world):

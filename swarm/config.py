@@ -16,6 +16,7 @@ DEFAULT_SETTINGS = {
     "summarise_after": 14,
     "guest_daily_calls": 30,
     "tool_rounds": 5,
+    "switch_after_seconds": 45,
 }
 REQUIRED_ROLES = ("planner", "easy", "coder", "thinker", "writer", "document", "research", "questioner",
                   "checker", "combiner", "private")
@@ -44,7 +45,7 @@ def validate(raw: dict) -> dict:
     if not isinstance(raw, dict) or not all(
             isinstance(raw.get(part, {}), dict) and all(isinstance(v, kind) for v in raw.get(part, {}).values())
             for part, kind in (("providers", dict), ("models", dict), ("roles", list), ("settings", object))):
-        raise ConfigError("models.json must have providers, models and roles, written like the ones that came with Swarm.")
+        raise ConfigError("models.json must have providers, models and roles, written like the ones that came with Swarmer.")
     providers, models, roles = raw.get("providers", {}), raw.get("models", {}), raw.get("roles", {})
     for name, p in providers.items():
         if not p.get("base_url"):
@@ -97,7 +98,7 @@ class Config:
         except (ConfigError, OSError) as e:
             self.error = str(e)
         except (ValueError, TypeError, AttributeError, KeyError, RecursionError) as e:
-            self.error = f"models.json could not be read ({type(e).__name__}). Compare it with the one that came with Swarm."
+            self.error = f"models.json could not be read ({type(e).__name__}). Compare it with the one that came with Swarmer."
 
     @property
     def providers(self) -> dict:

@@ -1,4 +1,4 @@
-"""Does what a new person does: copies Swarm to a folder with a space in its name, starts it with the real start
+"""Does what a new person does: copies Swarmer to a folder with a space in its name, starts it with the real start
 script, opens the page, makes the owner account, stops and starts again. Runs on Windows, Mac and Linux.
 
   python .github/start_check.py
@@ -74,7 +74,7 @@ def check(what: str, ok) -> None:
 
 
 def main(top: Path) -> None:
-    folder = fresh_copy(top / "My Swarm (new) & co")
+    folder = fresh_copy(top / "My Swarmer (new) & co")
     home = "http://localhost:8080"
 
     offline = Start(folder, PIP_INDEX_URL="http://127.0.0.1:9/simple", PIP_CONFIG_FILE=os.devnull)
@@ -83,7 +83,7 @@ def main(top: Path) -> None:
 
     began = time.monotonic()
     first = Start(folder)
-    first.wait_for("Swarm is running", 600)
+    first.wait_for("Swarmer is running", 600)
     try:
         check(f"first start, in {time.monotonic() - began:.0f} seconds", "http://localhost:8080" in first.said())
         check("the page opens", "<!doctype html>" in call(home).lower())
@@ -102,7 +102,7 @@ def main(top: Path) -> None:
 
     began = time.monotonic()
     second = Start(folder)
-    second.wait_for("Swarm is running", 60)
+    second.wait_for("Swarmer is running", 60)
     try:
         check(f"second start, in {time.monotonic() - began:.1f} seconds", "Installing" not in second.said())
         check("the owner is still there", not call(home + "/api/setup")["needed"] and "setup code" not in second.said())
@@ -116,7 +116,7 @@ def main(top: Path) -> None:
         other.listen()
         moved = Start(folder)
         try:
-            moved.wait_for("Swarm is running", 60)
+            moved.wait_for("Swarmer is running", 60)
             check("a busy port is noticed and the next one used", "http://localhost:8081" in moved.said())
             check("the page opens there", "<!doctype html>" in call("http://localhost:8081").lower())
         finally:

@@ -59,7 +59,8 @@ def guess_role(text: str, focus: str = "") -> str:
 
 
 def looks_simple(text: str) -> bool:
-    return len(text) < 220 and text.count("?") <= 1 and not (BIG.search(text) and len(text.split()) > 6)
+    # One writing job, such as a long email to rewrite, needs no plan. Planning it would send the whole text twice.
+    return (len(text) < 220 or guess_role(text) == "writer") and text.count("?") <= 1 and not (BIG.search(text) and len(text.split()) > 6)
 
 
 def links_in(text: str) -> set[str]:
@@ -145,6 +146,13 @@ class PlaceFilter:
                 return out
             else:
                 out, self.buf = out + self.buf[:2], self.buf[2:]
+
+
+def glance(text: str) -> str:
+    """What the combiner sees of a part. It places long ones with a marker, so the start and the end are enough."""
+    if len(text) <= 1800:
+        return text
+    return f"{text[:1200]}\n[... {len(text) - 1600} letters not shown, the marker puts in the full text ...]\n{text[-400:]}"
 
 
 def fit(messages: list[dict], most: float) -> list[dict]:
@@ -351,10 +359,10 @@ class Question:
         reasons: dict[str, str] = {}
         dead, shortened = set(avoid or ()), False
         for attempt in range(4):
-            waits, too_small = [], []
-            for name in self.candidates(role):
-                if name in dead:
-                    continue
+            waits, too_small, tried = [], [], set()
+            # Ranked again after every failure: meanwhile the next service may have filled up and another become free.
+            while name := next((n for n in self.candidates(role) if n not in dead and n not in tried), None):
+                tried.add(name)
                 provider = self.cfg.models[name]["provider"]
                 found = self.key_for(provider)
                 label = self.cfg.models[name].get("name", name)
@@ -364,7 +372,8 @@ class Question:
                 key, shared = found
                 tag = self.pool.key_tag(key)
                 try:
-                    text, cut = await self._talk(name, key, shared, messages, tools, on_text, on_model, reserve)
+                    hurry = self.hurry(role, name, dead, messages)
+                    text, cut = await self._talk(name, key, shared, messages, tools, on_text, on_model, reserve, hurry)
                     self.models_used.append(label)
                     return Reply(text, name, cut)
                 except ModelError as e:
@@ -383,7 +392,8 @@ class Question:
                         self.pool.rest(tag, provider if e.whole_provider else "model:" + name, e.wait, str(e))
             if too_small and not shortened and (attempt >= 2 or not waits):
                 # Every model with room for this much is unavailable, so leave out the oldest messages instead.
-                messages, shortened = fit(messages, max(map(self.pool.longest, too_small)) - 1000 * tools), True
+                extra = len(json.dumps(self.tool_list(messages))) // 3 if tools else 0
+                messages, shortened = fit(messages, max(map(self.pool.longest, too_small)) - extra), True
                 continue
             if not waits:
                 break
@@ -397,6 +407,19 @@ class Question:
                 lead += f" Private chats need one of these set up: {', '.join(names)}."
         raise NoModelLeft(lead + "\n\n" + "\n".join("- " + r for r in dict.fromkeys(reasons.values())))
 
+    def tool_list(self, messages: list[dict]) -> list[dict]:
+        about = "\n".join(str(m.get("content") or "") for m in messages if m["role"] != "system")
+        return self.boss.tools.schemas(self.job.user, self.private, self.ctx, about)
+
+    def hurry(self, role: str, name: str, dead: set, messages: list[dict]) -> float | None:
+        """Silent seconds before moving on to the next model. None, so full patience, when no other model could take over."""
+        tokens = estimate_tokens(messages)
+        for other in self.candidates(role):
+            found = self.key_for(self.cfg.models[other]["provider"])
+            if other != name and other not in dead and found and not self.pool.blocked(self.pool.key_tag(found[0]), other, tokens):
+                return self.cfg.models[name].get("switch_after_seconds", self.cfg.setting("switch_after_seconds"))
+        return None
+
     def check_room(self, tag: str, name: str, shared: bool, tokens: int, reserve: int) -> None:
         """Every single call passes here, so nothing overshoots a limit."""
         if shared and self.shared_calls_left() <= 0:
@@ -407,17 +430,17 @@ class Question:
         if self.calls >= self.cfg.setting("max_calls_per_question") - reserve:
             raise BudgetUsed("This question needed too many model calls, so it was stopped. Try asking for less at once.")
 
-    async def _talk(self, name, key, shared, messages, tools, on_text, on_model, reserve) -> tuple[str, bool]:
+    async def _talk(self, name, key, shared, messages, tools, on_text, on_model, reserve, hurry) -> tuple[str, bool]:
         """One model, including any tools it asks for. Returns (everything it wrote, cut off?)."""
         provider, tag = self.cfg.models[name]["provider"], self.pool.key_tag(key)
         use_tools = tools and self.cfg.models[name].get("tools", True)
-        schemas = self.boss.tools.schemas(self.job.user, self.private) if use_tools else None
+        schemas = self.tool_list(messages) if use_tools else None
         history, said, streamed = list(messages), [], False
         rounds = int(self.cfg.setting("tool_rounds"))
         try:
             for turn in range(rounds + 1):
                 tokens = estimate_tokens(history) + (len(json.dumps(schemas)) // 3 if schemas else 0)
-                message, first, cut = None, None, False
+                message, first, cut, exact = None, None, False, None
                 # The slot is held only while the model writes, not while a tool runs or waits for permission.
                 async with self.pool.slot(tag, provider):
                     self.check_room(tag, name, shared, tokens, reserve)
@@ -430,7 +453,7 @@ class Question:
                         await on_model(self.cfg.models[name].get("name", name))
                     begun = time.monotonic()
                     try:
-                        async for kind, value in self.pool.stream(name, key, history, None if last else schemas, limit):
+                        async for kind, value in self.pool.stream(name, key, history, None if last else schemas, limit, hurry):
                             first = first or time.monotonic() - begun
                             if kind == "text" and on_text:
                                 streamed = True
@@ -441,6 +464,8 @@ class Question:
                                     await on_text("\n\n".join(said) + "\n\n")
                             elif kind == "cut":
                                 cut = True
+                            elif kind == "tokens":
+                                exact = value
                             elif kind == "done":
                                 message = value
                     except ModelError as e:
@@ -448,7 +473,9 @@ class Question:
                             schemas = None  # some models reject tools; ask once more without them
                             continue
                         raise
-                    booked[1] = tokens + estimate_tokens([message])
+                    sent, received = exact or (tokens, estimate_tokens([message]))
+                    booked[1] = sent + received
+                    self.boss.db.count_tokens(self.pool.day(provider), tag, provider, name, self.job.user["id"], sent, received)
                 self.pool.learn(tag, name, True, first)
                 if message["content"].strip():
                     said.append(message["content"].strip() if message.get("tool_calls") else message["content"])
@@ -469,7 +496,7 @@ class Question:
     async def use_tool(self, call: dict) -> str:
         name, arguments = call["name"], call["arguments"]
         await self.job.emit("tool", name=name, input=arguments[:300])
-        if self.shared and name == "read_file":
+        if self.shared and name in ("read_file", "table"):
             # Someone else's message could have talked the model into this, and everyone here sees the answer.
             try:
                 wanted = json.loads(arguments or "{}")
@@ -644,6 +671,21 @@ class Question:
             self.loose_ends.append(f"This needed more than {limit} parts, so these are not included: {', '.join(dropped)}. Ask for them next.")
         return {"direct": raw.get("direct"), "tasks": clean_plan(raw, limit)}
 
+    def writer(self, task: dict):
+        """Shows a part on the canvas while it is being written, a few times a second. end=True sends what is left."""
+        held, last, started = "", 0.0, False
+
+        async def on_text(piece: str | None, end: bool = False) -> None:
+            nonlocal held, last, started
+            if piece is None or not started:
+                started, held, last = True, "", 0.0
+                await self.job.emit("writing", id=task["id"], fresh=True, text="")
+            held += piece or ""
+            if held and (end or time.monotonic() - last > 0.2):
+                text, held, last = held, "", time.monotonic()
+                await self.job.emit("writing", id=task["id"], text=text)
+        return on_text
+
     async def update(self, task: dict, **changes) -> None:
         task.update(changes)
         await self.job.emit("task", id=task["id"], **{k: v for k, v in changes.items()})
@@ -699,7 +741,9 @@ class Question:
         messages = [{"role": "system", "content": self.rules() + " You are one member of a team. Do only the part you "
                      "are given, completely, with no greeting. Your result is shown to the person as it is."},
                     {"role": "user", "content": content}]
-        text, author, cut = await self.ask(task["role"], messages, tools=True, on_model=on_model, reserve=1)
+        live = self.writer(task)
+        text, author, cut = await self.ask(task["role"], messages, tools=True, on_text=live, on_model=on_model, reserve=1)
+        await live("", end=True)
         note, fine = "", True
         if self.wants_check(task["role"]):
             text, note, fine = await self.check(task, messages, text, author)
@@ -743,10 +787,13 @@ class Question:
                 return text, f"{by} read it and found no problems.", True
             return text, f"{by} thinks something is wrong but didn't say what.", False
         await self.update(task, status="fixing")
+        live = self.writer(task)
         try:
             fixed, fixer, cut = await self.ask("thinker", [*messages, {"role": "assistant", "content": text}, {"role": "user",
                 "content": "A reviewer reported these problems:\n- " + "\n- ".join(problems) +
-                "\n\nFix the ones that are real and give the complete corrected result, not only the changes."}], reserve=reserve)
+                "\n\nFix the ones that are real and give the complete corrected result, not only the changes."}],
+                on_text=live, reserve=reserve)
+            await live("", end=True)
         except (NoModelLeft, BudgetUsed):
             cut = True
         if cut:  # half a fix is worse than the original
@@ -757,7 +804,7 @@ class Question:
     async def combine(self, done: list[dict], lost: list[dict]) -> str:
         await self.job.emit("stage", text="Combining")
         results = {t["id"]: t["output"] for t in done}
-        parts = "\n\n".join(f"=== {t['id']}: {t['title']} ===\n{t['output'][:7000]}" for t in done)
+        parts = "\n\n".join(f"=== {t['id']}: {t['title']} ===\n{glance(t['output'])}" for t in done)
         gaps = "".join(f"\nThis part failed, so tell the person it is missing: {t['title']}" for t in lost)
         place = PlaceFilter(results)
 
@@ -782,9 +829,9 @@ class Question:
             tail = place.feed("", end=True)
             if tail:
                 await self.show(tail)
-            # Code or a document that the combiner forgot to place is added, never silently dropped.
+            # Code, a document or a long part that the combiner forgot to place is added, never silently dropped.
             for t in done:
-                if t["role"] in ("coder", "document") and t["id"] not in place.used:
+                if (t["role"] in ("coder", "document") or glance(t["output"]) != t["output"]) and t["id"] not in place.used:
                     await self.show(f"\n\n## {t['title']}\n\n{t['output'].strip()}")
         except (NoModelLeft, BudgetUsed):
             cut = False

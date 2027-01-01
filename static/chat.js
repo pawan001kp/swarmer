@@ -1,12 +1,16 @@
-// One chat: the map in the band, and one question with its answer on the sheet below.
+// One chat. Each question has two views: the canvas, where the models work side by side, and the answer to read.
 import { api, attempt, copy, h, icon, plural, post, seconds, session, sureButton, toast, touch } from "./dom.js";
-import { askForm } from "./ask.js";
-import { colourParts, describe, journeyMap, warning } from "./map.js";
+import { askForm, keepDraft } from "./ask.js";
+import { dataLine } from "./devices.js";
+import { board, colourParts, describe, trail, warning } from "./map.js";
 import { markdown } from "./markdown.js";
 import { page, visit } from "./shell.js";
 import { toStops } from "./stops.js";
+import { watch } from "./sync.js";
 
-const TOOLS = { web_search: "Searching the web", read_page: "Reading a web page", read_file: "Reading a file", calculator: "Calculating" };
+const TOOLS = { web_search: "Searching the web", read_page: "Reading a web page", read_file: "Reading a file", calculator: "Calculating",
+  wikipedia: "Looking in Wikipedia", papers: "Looking for papers", weather: "Checking the weather", currency: "Checking exchange rates", github_repo: "Reading a GitHub project",
+  dates: "Working out dates", units: "Converting units", table: "Reading a table", current_time: "Checking the time" };
 
 /** The server ends an answer with this sentence when the model ran out of room. */
 const CUT_OFF = /\*The answer stops here because [^*]{1,200}\*/;
@@ -84,6 +88,32 @@ function factsOf(detail) {
     detail.seconds && seconds(detail.seconds)].filter(Boolean).join(", ");
 }
 
+/** Read an answer aloud with the voices of this device. Nothing is sent anywhere. Code is skipped. */
+function listenButton(text) {
+  if (!("speechSynthesis" in window)) return null;
+  const button = h("button", { type: "button", "aria-pressed": "false", onclick: () => {
+    const playing = button.getAttribute("aria-pressed") === "true";
+    speechSynthesis.cancel();
+    if (playing) return stopped();
+    const words = text.replace(/```[\s\S]*?(```|$)/g, " Code is left out. ").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_#`>|]/g, "");
+    // Browsers stop long speech halfway, so it goes sentence by sentence.
+    const pieces = (words.match(/[^.!?\n।]+[.!?\n।]*/g) || []).map(s => s.trim()).filter(Boolean);
+    if (!pieces.length) return;
+    button.setAttribute("aria-pressed", "true");
+    button.textContent = "Stop listening";
+    const language = /[\u0C80-\u0CFF]/.test(words) ? "kn-IN" : /[\u0900-\u097F]/.test(words) ? "hi-IN" : "en-IN";
+    pieces.forEach((piece, n) => {
+      const speech = new SpeechSynthesisUtterance(piece);
+      speech.lang = language;
+      if (n === pieces.length - 1) speech.onend = stopped;
+      speechSynthesis.speak(speech);
+    });
+  } }, "Listen");
+  const stopped = () => { button.setAttribute("aria-pressed", "false"); button.textContent = "Listen"; };
+  return button;
+}
+addEventListener("hashchange", () => window.speechSynthesis?.cancel());
+
 // The page -------------------------------------------------------------------------------
 
 export async function chatPage(id, where) {
@@ -93,18 +123,18 @@ export async function chatPage(id, where) {
 
   const stops = toStops(chat), running = () => stops.at(-1)?.status === "planning" || stops.at(-1)?.status === "working";
   const link = (...rest) => ["#/c", id, ...rest].join("/");
-  let current = stops.length - 1, partId = null, asking = false, form = null;
+  let current = stops.length - 1, partId = null, asking = false, form = null, view = "answer", chosen = false;
 
-  const map = journeyMap({
-    onStop: n => { n === current && !partId && !asking ? map.setOpen(!map.open) : location.hash = link(n + 1); },
-    onPart: part => { location.hash = link(current + 1, part.id); },
-    onLast: () => { location.hash = link("ask"); },
-  });
-  const formBox = h("div", {}), liveBox = h("div", { class: "live" });
+  const line = trail({ onStop: n => { location.hash = link(n + 1); }, onLast: () => { location.hash = link("ask"); } });
+  const canvas = board({ onPart: part => { location.hash = link(current + 1, part.id); }, onAnswer: () => look("answer", true) });
+  canvas.el.append(h("div", { class: "route" }, dataLine()));
+  const formBox = h("div", { class: "form-box" }), liveBox = h("div", { class: "live" }), dock = h("div", { class: "dock", hidden: true });
+  const switcher = h("div", { class: "ways views", role: "group", "aria-label": "View" }, [["canvas", "Canvas"], ["answer", "Answer"]].map(([id, name]) =>
+    h("button", { type: "button", "data-view": id, onclick: () => look(id, true) }, icon(id === "canvas" ? "canvas" : "text"), h("span", {}, name))));
   const more = chat.mine && h("button", { class: "tool", "aria-label": "Chat options", title: "Chat options", onclick: () => optionsDialog(chat, reopen) }, icon("dots"));
   // With one question, the title usually repeats it. Then it's left out of the header.
   const repeats = stops.length === 1 && stops[0].question.content.replace(/\s+/g, " ").trim().startsWith(chat.title.replace(/\.\.\.$/, ""));
-  const scroll = page({ title: chat.title, heading: repeats ? "" : chat.title, home: "back", tools: more, kind: "in-chat", band: [map.el, liveBox, formBox], sheet: null });
+  const scroll = page({ title: chat.title, heading: repeats ? "" : chat.title, home: "back", tools: [chat.private && h("span", { class: "private-tag", title: "Only services marked private see this chat" }, icon("lock"), h("span", {}, "Private")), switcher, more], kind: "in-chat", band: [line.el, liveBox, formBox], sheet: null, dock });
 
   /** Load the chat again, for example after a new question. */
   function reopen() {
@@ -118,7 +148,24 @@ export async function chatPage(id, where) {
   const openPart = part => { location.hash = link(current + 1, part.id); };
 
   function paintMap() {
-    map.show({ stops, current: asking ? stops.length : current, part: partId, bare: asking, last: { label: running() ? "Answer" : "Ask next", enabled: !running() } });
+    line.el.hidden = stops.length < 2;
+    line.show({ stops, current: asking ? stops.length : current, last: { label: running() ? "Answering" : "Ask next", enabled: !running() } });
+    const stop = stops[current], splits = stop?.parts.length > 0;
+    switcher.hidden = !splits || asking;
+    for (const button of switcher.children) button.setAttribute("aria-pressed", String(!partId && button.dataset.view === view));
+    if (!splits) return;
+    const isLive = live && current === stops.length - 1 && running();
+    canvas.show(stop, isLive ? { status: live.text ? "working" : "waiting", text: live.text } : { status: stop.answer && !stop.answer.detail.failed ? "done" : "failed", text: stop.answer?.content || "" });
+  }
+
+  /** Change between the canvas and the answer. `byHand` means the person chose, so nothing switches by itself after that. */
+  function look(next, byHand = false) {
+    chosen ||= byHand;
+    view = next;
+    if (partId) { location.hash = link(current + 1); return; }
+    paintMap();
+    paintSheet();
+    scroll.scrollTop = 0;
   }
 
   /** `what` is what the address says after the chat: a question's number, "ask", or nothing; then maybe a part. */
@@ -126,7 +173,9 @@ export async function chatPage(id, where) {
     const before = `${asking}${current}${partId}`;
     asking = what === "ask" && !running();
     const n = parseInt(what) - 1;
+    const was = current;
     current = stops[n] ? n : stops.length - 1;
+    if (was !== current) view = running() && current === stops.length - 1 && stops[current].parts.length ? "canvas" : "answer";
     partId = stops[current]?.parts.some(p => p.id === part && (p.output || p.note)) ? part : null;
     if (asking !== !!form) {
       const asked = stops.at(-1)?.answer?.detail?.asked;
@@ -135,14 +184,14 @@ export async function chatPage(id, where) {
       if (form && (what === "ask")) form.focus();
     }
     paintMap();
-    if (asking) map.setOpen(false);
-    else if (running() && current === stops.length - 1) map.setOpen(!live?.text, { now: before === `${asking}${current}${partId}` });
     paintSheet();
     if (before !== `${asking}${current}${partId}`) scroll.scrollTop = 0;
   }
 
   function paintSheet() {
-    const stop = stops[current];
+    const stop = stops[current], onCanvas = !partId && !asking && view === "canvas" && stop?.parts.length > 0;
+    scroll.classList.toggle("has-canvas", onCanvas);
+    if (onCanvas) { if (canvas.el.parentNode !== scroll) scroll.replaceChildren(canvas.el); return; }
     if (!stop) return scroll.replaceChildren(h("div", { class: "text" }, h("p", { class: "soft" }, "Nothing has been asked here yet.")));
     if (partId) return scroll.replaceChildren(partView(stop, stop.parts.find(p => p.id === partId)));
     scroll.replaceChildren(stopView(stop));
@@ -165,13 +214,14 @@ export async function chatPage(id, where) {
       text.append(live.view);
       return h("article", { class: "reader" }, text);
     }
+    const editButton = !running() && h("button", { type: "button", title: "Put this question back in the box, so you can change it", onclick: () => { go("ask"); history.replaceState(null, "", link("ask")); form.edit(stop.question.content); } }, "Edit and ask again");
     if (!answer) {
-      text.append(h("p", { class: "soft" }, "The server stopped before this was answered."), last && mayRetry ? h("p", {}, h("button", { type: "button", class: "btn", onclick: retry }, "Try again")) : "");
+      text.append(h("p", { class: "soft" }, "The server stopped before this was answered."), h("div", { class: "after" }, last && mayRetry && h("button", { type: "button", class: "btn", onclick: retry }, "Try again"), editButton));
       return h("article", { class: "reader" }, text);
     }
     const facts = factsOf(detail);
     const team = stop.parts.length
-      ? h("button", { type: "button", class: "quiet team", title: "Open or close the map", onclick: () => map.setOpen(!map.open) }, h("span", { class: "bundle" }, stop.parts.map(p => h("i", { class: p.colour }))), facts, icon("down"))
+      ? h("button", { type: "button", class: "quiet team", title: "See who did what on the canvas", onclick: () => look("canvas", true) }, h("span", { class: "bundle" }, stop.parts.map(p => h("i", { class: p.colour }))), facts, icon("next"))
       : facts && h("p", { class: "soft" }, facts);
     const copyButton = h("button", { type: "button", onclick: () => copy(answer.content, copyButton) }, "Copy");
     const next = stops[current + 1], cutOff = last && !detail.failed && CUT_OFF.test(answer.content);
@@ -181,11 +231,12 @@ export async function chatPage(id, where) {
     }) }, "Go on"));
     const body = answerBody(cutOff ? answer.content.replace(CUT_OFF, "") : answer.content, stop.parts, openPart);
     const after = detail.failed
-      ? last && mayRetry && h("button", { type: "button", class: "btn", onclick: retry }, "Try again")
-      : [copyButton, h("a", { href: `/api/messages/${answer.id}/download?kind=docx`, download: "" }, "Word"), h("a", { href: `/api/messages/${answer.id}/download?kind=pdf`, onclick: downloadPdf(answer.id) }, "PDF")];
+      ? [last && mayRetry && h("button", { type: "button", class: "btn", onclick: retry }, "Try again"), editButton]
+      : [copyButton, h("a", { href: `/api/messages/${answer.id}/download?kind=docx`, download: "" }, "Word"), h("a", { href: `/api/messages/${answer.id}/download?kind=pdf`, onclick: downloadPdf(answer.id) }, "PDF"), listenButton(answer.content),
+        editButton];
     text.append(...[team, h("div", { class: "answer" }, body), goOn, h("div", { class: "after" }, after),
       next ? h("a", { class: "onward", href: link(current + 2) }, h("span", { class: "soft" }, "Next question"), h("b", {}, next.label))
-        : !detail.failed && !asking && h("a", { class: "onward", href: link("ask") }, h("b", {}, detail.asked ? "Reply to the questions" : "Ask next"))].filter(Boolean));
+        : !asking && h("a", { class: "onward", href: link("ask") }, h("b", {}, detail.asked ? "Reply to the questions" : "Ask next"))].filter(Boolean));
     return h("article", { class: "reader" }, text, sidebar(stop, body));
   }
 
@@ -210,7 +261,10 @@ export async function chatPage(id, where) {
     const halt = h("button", { type: "button", class: "btn", onclick: attempt(async () => { halt.disabled = true; await post(`/chats/${id}/stop`); }) }, "Stop");
     const approvals = h("div", {}), tip = h("p", { class: "soft" }), words = h("div", { class: "answer" });
     const run = { view: h("div", {}, tip, words), text: "" };
-    liveBox.replaceChildren(h("div", { class: "status" }, h("i", { class: "beat" }), h("div", {}, status, count, clock), halt), approvals);
+    liveBox.replaceChildren(approvals);
+    dock.hidden = false;
+    dataLine.busy(true);
+    dock.replaceChildren(h("i", { class: "beat" }), h("div", {}, status, count, clock), halt);
 
     let stage = "", painting = 0;
     const paint = () => {
@@ -222,7 +276,7 @@ export async function chatPage(id, where) {
     const refresh = () => {
       const done = stop.parts.filter(p => p.status === "done").length;
       count.textContent = stop.parts.length ? `${done} of ${stop.parts.length} parts done` : "";
-      tip.textContent = done && !run.text ? "Choose a finished part on the map to read it now." : "";
+      tip.textContent = done && !run.text ? "Choose a finished part on the canvas to read it now." : "";
       paintMap();
     };
     const tick = () => {
@@ -239,17 +293,23 @@ export async function chatPage(id, where) {
       note(e) { status.textContent = e.text; },
       tool(e) { status.textContent = TOOLS[e.name] || `Using ${e.name.replace(/_/g, " ")}`; },
       text(e) {
-        if (!run.text && stop.parts.length) map.setOpen(false); // the parts have met, so make room to read
+        const first = !run.text;
         run.text += e.text;
         tip.textContent = "";
         paint();
+        if (!stop.parts.length) return;
+        if (current === stops.length - 1) canvas.answer({ status: "working", text: run.text });
+        // The parts have met. Show that for a moment, then make room to read, unless the person chose a view.
+        if (first) setTimeout(() => { if (stamp === visit.now && !chosen && !partId && !asking && current === stops.length - 1) look("answer"); }, 1600);
       },
       reset() { run.text = ""; paint(); },
+      writing(e) { canvas.write(e.id, e.text, e.fresh); },
       plan(e) {
         stop.parts = colourParts(e.tasks);
         stop.status = "working";
+        if (current === stops.length - 1 && !chosen) view = "canvas";
         refresh();
-        if (current === stops.length - 1) map.setOpen(true);
+        if (current === stops.length - 1 && !asking && !partId) paintSheet();
       },
       task({ id: which, n, type, ...changes }) {
         const part = stop.parts.find(p => p.id === which);
@@ -272,10 +332,12 @@ export async function chatPage(id, where) {
         finished.parts.forEach(p => { p.needs = needs.get(p.id); });
         Object.assign(stop, { parts: finished.parts, status: finished.status });
         liveBox.replaceChildren();
+        dock.hidden = true;
+        dataLine.busy(false);
         const wasHere = current === stops.length - 1, at = scroll.scrollTop;
         if (!wasHere) return paintMap();
         go(e.detail.asked && !touch ? "ask" : String(current + 1), partId);
-        map.setOpen(map.open && !run.text);
+        if (view === "canvas" && !chosen && !e.detail.asked) setTimeout(() => { if (stamp === visit.now && !chosen && current === stops.length - 1 && !partId && !asking) look("answer"); }, 1600);
         scroll.scrollTop = at;
       },
       gone: reopen,
@@ -286,9 +348,25 @@ export async function chatPage(id, where) {
 
   visit.page = {
     key: "c/" + id, go,
+    back() { if (partId) location.hash = link(current + 1); return !!partId; },
     /** Typing anywhere on the page starts the next question. */
     type(letter) { if (!running() && !asking) { go("ask"); history.replaceState(null, "", link("ask")); form.set(form.text + letter); } },
   };
+  // Asked or answered on another device? Then load the chat again, unless something is being typed here.
+  let told = null;
+  watch(state => {
+    const here = stops.at(-1)?.answer?.id ?? stops.at(-1)?.question.id;
+    if (state.last === undefined) { // deleted, or not shared with this person any more
+      if (form?.text) keepDraft(form.text);
+      toast(form?.text ? "This chat was deleted on another device. What you typed is on the start page." : "This chat was deleted on another device.");
+      location.hash = "#/";
+      return;
+    }
+    if (running() || (state.last === here && !state.running)) return;
+    if (!form?.text) return reopen();
+    if (told !== state.last) toast("There's something new in this chat from another device.");
+    told = state.last;
+  }, id);
   // After hard questions the natural next step is the reply, so the box is ready.
   if (!where?.[0] && stops.at(-1)?.answer?.detail?.asked && !touch) go("ask"); else go(...(where || []));
 }

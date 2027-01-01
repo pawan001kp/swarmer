@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
-import ipaddress
 import json
 import os
 import socket
@@ -30,10 +29,11 @@ from pathlib import Path
 try:
     from swarm.config import ROOT, Config, ConfigError, load_env
     from swarm.db import DB
+    from swarm.server_info import addresses
 except ModuleNotFoundError as e:
     if (e.name or "").startswith("swarm"):
         raise
-    sys.exit(f"{e.name} is not installed for this Python. Start Swarm with start.bat, start.sh or start.command, "
+    sys.exit(f"{e.name} is not installed for this Python. Start Swarmer with start.bat, start.sh or start.command, "
              "which install it, or use the Python inside the venv folder.")
 
 
@@ -101,7 +101,7 @@ def keys():
         f.write("\n".join(out) + "\n")
     if os.name != "nt":
         path.chmod(0o600)
-    print(f"\nDone. {sum(bool(v) for v in have.values())} saved. If Swarm is running, restart it to use them.")
+    print(f"\nDone. {sum(bool(v) for v in have.values())} saved. If Swarmer is running, restart it to use them.")
 
 
 def setup():
@@ -201,7 +201,7 @@ def is_swarm(port: int) -> bool:
 
 
 def choose_port(wanted: str | None, host: str) -> int | None:
-    """The port to use, or None when Swarm is already running on it."""
+    """The port to use, or None when Swarmer is already running on it."""
     try:
         port = int(wanted or 8080)
         if not 1 <= port <= 65535:
@@ -211,52 +211,40 @@ def choose_port(wanted: str | None, host: str) -> int | None:
     if not port_busy(port, host):
         return port
     if is_swarm(port):
-        print(f"\n  Swarm is already running:  http://localhost:{port}")
+        print(f"\n  Swarmer is already running:  http://localhost:{port}")
         print("  To run a second copy as well, start it with --port and another number.\n")
         return None
     free = next((p for p in range(port + 1, min(port + 50, 65536)) if not port_busy(p, host)), None)
     if wanted or not free:  # this port was asked for, so don't quietly move
         sys.exit(f"Another program is using port {port}. Close it, or choose another port with --port"
                  + (f" {free}, which is free," if free else "") + " or SWARM_PORT in the .env file.")
-    print(f"\n  Another program is using port {port}, so Swarm is using {free} this time.")
+    print(f"\n  Another program is using port {port}, so Swarmer is using {free} this time.")
     print("  To always use the same one, put a line like SWARM_PORT=8090 in a file called .env in this folder.")
     return free
 
 
-def address_towards(target: str) -> str | None:
-    """This computer's own address on the way to `target`. Nothing is sent."""
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect((target, 9))
-            address = s.getsockname()[0]
-        return None if address.startswith(("127.", "0.")) else address
-    except OSError:
-        return None
-
-
 def show_addresses(host: str, port: int, code: str | None) -> None:
-    print("\n  Swarm is running. Open it here:\n")
+    print("\n  Swarmer is running. Open it here:\n")
     print(f"    On this computer:    http://localhost:{port}")
     if os.environ.get("SWARM_DOCKER"):  # in a container, the addresses seen here mean nothing outside
         print("    On another device:   http://<this computer's address>:<the port in compose.yaml>")
     elif host in ("127.0.0.1", "localhost", "::1"):
         print("    Other devices can't reach it, because SWARM_HOST is set to this computer only.")
     else:
-        home = address_towards("192.0.2.1") if host in ("0.0.0.0", "::") else host
-        tail = address_towards("100.100.100.100")
-        if home:
-            print(f"    On the same Wi-Fi:   http://{home}:{port}")
-            if ipaddress.ip_address(home).is_global:
+        for found in addresses(host, port):
+            if found["kind"] == "tailscale":
+                print(f"    Through Tailscale:   {found['url']}")
+                continue
+            print(f"    On the same Wi-Fi:   {found['url']}")
+            if found["public"]:
                 print("\n  Careful: that address can be reached from the whole internet, and the connection is not encrypted.")
                 print("  Set SWARM_HOST=127.0.0.1 in .env and read SECURITY.md first.")
-        if tail and tail != home and ipaddress.ip_address(tail) in ipaddress.ip_network("100.64.0.0/10"):
-            print(f"    Through Tailscale:   http://{tail}:{port}")
     if code:
         print("\n  Nobody has an account yet. The page asks you to make the first one, the owner's.")
         when = "It" if os.environ.get("SWARM_DOCKER") else "If you do that from another device, it"
         print(f"  {when} needs this setup code:  {code}")
     if sys.stdout.isatty():
-        print("\n  Leave this running while you use Swarm. To stop it, press Ctrl + C.")
+        print("\n  Leave this running while you use Swarmer. To stop it, press Ctrl + C.")
     print(flush=True)
 
 
@@ -280,8 +268,14 @@ def run(port: str | None = None, browser: bool = True) -> None:
             open_browser(f"http://localhost:{port or os.environ.get('SWARM_PORT') or 8080}")
         return
     app = make_app(data_folder())
+    app.state.info.host, app.state.info.port = host, use
 
     class Server(uvicorn.Server):
+        async def main_loop(self):
+            # The usual loop wakes the processor ten times a second, also when nobody is there. Once is enough.
+            while not await self.on_tick(0):
+                await asyncio.sleep(1)
+
         async def shutdown(self, sockets=None):
             # Stop unfinished answers first. They save what they have, and the pages following them let go,
             # which the server would otherwise wait for.
@@ -332,5 +326,5 @@ if __name__ == "__main__":
     except ConfigError as e:
         sys.exit(f"{e}\n\nFix config/models.json, then start again.")
     except PermissionError as e:
-        sys.exit(f"Swarm is not allowed to use {e.filename or data_folder()}. Move the Swarm folder somewhere you own, "
+        sys.exit(f"Swarmer is not allowed to use {e.filename or data_folder()}. Move the Swarmer folder somewhere you own, "
                  "such as your home folder.")

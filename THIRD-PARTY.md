@@ -1,9 +1,11 @@
-# Other people's work in Swarm
+# Other people's work in Swarmer
 
 ## Included in this repository
 
 | What | Where | Licence |
 |---|---|---|
+| Michroma font, by the Michroma Project Authors | `static/fonts/michroma.woff2` | [SIL Open Font License 1.1](static/fonts/MICHROMA-LICENSE.txt) |
+| Figtree font, by the Figtree Project Authors | `static/fonts/figtree.woff2`, `static/fonts/figtree-ext.woff2` | [SIL Open Font License 1.1](static/fonts/FIGTREE-LICENSE.txt) |
 | Anek font, by the Anek Project Authors | `static/fonts/anek.woff2` | [SIL Open Font License 1.1](static/fonts/ANEK-LICENSE.txt) |
 | DejaVu fonts, for PDF files | `swarm/fonts/DejaVu*.ttf` | [Bitstream Vera and Arev licences](swarm/fonts/DEJAVU-LICENSE.txt) |
 

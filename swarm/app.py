@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -12,22 +13,25 @@ import secrets
 import sqlite3
 import threading
 import time
+import unicodedata
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import onboarding
+from . import onboarding, qr
 from .config import ROOT, Config, load_env
-from .db import DB, SESSION_DAYS
-from .export import MAKERS, TYPES, CantShow, title_of
+from .db import DB, MAX_FOLDERS, SESSION_DAYS
 from .orchestrator import Orchestrator, wrote
 from .providers import Pool, looks_like_key
+from .server_info import ServerInfo
 from .tools import Tools
 from .tools import clean as clean_text
 
@@ -121,6 +125,25 @@ class BodyLimit:
             await refusal(scope, receive, send)
 
 
+class Squeeze(GZipMiddleware):
+    """Sends pages and lists compressed. Live answers go out as they are, or their words would wait in a buffer."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"].endswith("/live"):
+            return await self.app(scope, receive, send)
+        await super().__call__(scope, receive, send)
+
+
+def snippet(text: str, words: str) -> str:
+    """The piece of a message around the words someone searched for, on one line."""
+    found = re.search(re.escape(words), text, re.IGNORECASE)
+    if not found:
+        return ""
+    start, end = max(0, found.start() - 50), found.end() + 90
+    piece = " ".join(text[start:end].split())
+    return ("..." if start else "") + piece + ("..." if end < len(text) else "")
+
+
 def make_app(data: Path | None = None, http=None) -> FastAPI:
     load_env(ROOT / ".env")
     cfg = Config()
@@ -142,8 +165,9 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
             await asyncio.wait(tasks, timeout=5)  # so they can save what they have
         await pool.http.aclose()
 
-    app = FastAPI(title="Swarm", docs_url=None, redoc_url=None, openapi_url=None, lifespan=life)
+    app = FastAPI(title="Swarmer", docs_url=None, redoc_url=None, openapi_url=None, lifespan=life)
     app.state.boss, app.state.db = boss, db
+    info = app.state.info = ServerInfo(db.folder)
     # Printed in the terminal by manage.py. Another device needs it to create the owner. None once an owner exists.
     app.state.setup_code = None if db.has_owner() else "-".join(
         "".join(secrets.choice(CODE_LETTERS) for _ in range(4)) for _ in range(2))
@@ -171,8 +195,12 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
                                                 "frame-ancestors 'none'")
         r.headers["X-Content-Type-Options"] = "nosniff"
         r.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path.startswith("/static/fonts/") and r.status_code in (200, 206, 304):
+            r.headers["Cache-Control"] = "public, max-age=2592000"  # 30 days: a font never changes under the same name
         r.headers.setdefault("Cache-Control", "no-cache" if not request.url.path.startswith("/api") else "no-store")
         return r
+
+    app.add_middleware(Squeeze, minimum_size=1000, compresslevel=5)
 
     def me(request: Request) -> dict:
         user = db.session_user(request.cookies.get(COOKIE))
@@ -238,10 +266,10 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
                 raise HTTPException(429, "Too many tries. Wait 10 minutes.")
             given = "".join(c for c in (code or "").upper() if c.isalnum())
             if not given:
-                raise HTTPException(403, "Type the setup code shown in the window where Swarm is running.")
+                raise HTTPException(403, "Type the setup code shown in the window where Swarmer is running.")
             if not hmac.compare_digest(given.encode(), (app.state.setup_code or "").replace("-", "").encode()):
                 tries[spot].append(time.monotonic())
-                raise HTTPException(403, "That setup code isn't right. It's shown in the window where Swarm is running.")
+                raise HTTPException(403, "That setup code isn't right. It's shown in the window where Swarmer is running.")
         name, password = check_name(name), check_new_password(password)
         try:
             owner = db.add_owner(name, password)
@@ -330,7 +358,23 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
     # chats --------------------------------------------------------------------
     @app.get("/api/chats")
     def chats(user: dict = Depends(me)):
-        return [{**c, "running": bool(boss.running(c["id"]))} for c in db.chats(user["id"])]
+        return [{**c, "starred": bool(c["starred"]), "running": bool(boss.running(c["id"]))} for c in db.chats(user["id"])]
+
+    @app.get("/api/sync")
+    def sync(chat: str | None = None, user: dict = Depends(me)):
+        """A few bytes that change when something changed on another device, so a phone and a laptop stay the same."""
+        rows = [(c["id"], c["title"], c["updated"], c["starred"], c["folder"], bool(boss.running(c["id"]))) for c in db.chats(user["id"])]
+        answer = {"list": hashlib.sha256(repr(rows).encode()).hexdigest()[:16]}
+        if chat and any(r[0] == chat for r in rows):
+            last = db.one("SELECT MAX(id) AS id FROM messages WHERE chat_id=?", chat)
+            answer.update(last=last["id"], running=bool(boss.running(chat)))
+        return answer
+
+    @app.get("/api/chats/search")  # has to stand before /api/chats/{chat_id}
+    def search_chats(q: str = "", user: dict = Depends(me)):
+        words = " ".join(clean_text(q).split())[:200]
+        return [{"id": c["id"], "title": c["title"], "snippet": snippet(c["found"] or "", words)}
+                for c in db.search(user["id"], words)] if words else []
 
     @app.get("/api/chats/{chat_id}")
     def chat(chat_id: str, user: dict = Depends(me)):
@@ -437,6 +481,29 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
         db.run("UPDATE chats SET title=? WHERE id=?", title, chat_id)
         return {"ok": True}
 
+    @app.patch("/api/chats/{chat_id}/mark")
+    def mark(chat_id: str, starred: bool | None = Body(None), folder: str | None = Body(None), user: dict = Depends(me)):
+        """Anyone who can read a chat may star it or file it, because only they see that. An empty folder takes it out."""
+        my_chat(chat_id, user)
+        if folder is not None:
+            folder = " ".join(clean_text(folder).split())
+            if len(folder) > 30:
+                raise HTTPException(400, "Use at most 30 letters for a folder name.")
+        marked = db.mark(chat_id, user["id"], starred, folder)
+        if not marked:
+            raise HTTPException(400, f"You have {MAX_FOLDERS} folders already. Use one of those, or empty one first.")
+        return marked
+
+    @app.get("/api/chats/{chat_id}/download")
+    def download_chat(chat_id: str, user: dict = Depends(me)):
+        c = my_chat(chat_id, user)
+        parts = [f"# {c['title']}"] + [f"## {m['author'] if m['role'] == 'user' else 'Swarmer'}\n\n{m['content'].strip()}" for m in db.messages(chat_id)]
+        name = re.sub(r"[^A-Za-z0-9 _-]", "", c["title"]).strip()[:60].strip()
+        if not name or name.lower() in RESERVED:
+            name = "Chat"
+        return Response("\n\n".join(parts) + "\n", media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.md"'})
+
     @app.delete("/api/chats/{chat_id}")
     async def delete(chat_id: str, user: dict = Depends(me)):
         my_chat(chat_id, user, owner=True)
@@ -456,10 +523,12 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
             db.run("INSERT OR IGNORE INTO members VALUES(?,?)", chat_id, other["id"])
         else:
             db.run("DELETE FROM members WHERE chat_id=? AND user_id=?", chat_id, other["id"])
+            db.run("DELETE FROM marks WHERE chat_id=? AND user_id=?", chat_id, other["id"])
         return {"members": db.members(chat_id)}
 
     @app.get("/api/messages/{message_id}/download")
     def download(message_id: int, kind: str = "docx", user: dict = Depends(me)):
+        from .export import MAKERS, TYPES, CantShow, title_of  # big, so it's only loaded when someone wants a file
         row = db.one("SELECT * FROM messages WHERE id=? AND role='assistant'", message_id)
         chat = my_chat(row["chat_id"], user) if row else None
         if not chat or kind not in MAKERS:
@@ -482,7 +551,12 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
 
     @app.post("/api/files")
     async def upload(file: UploadFile, user: dict = Depends(me)):
-        name = re.sub(r"[^\w. ()-]", "_", Path((file.filename or "").replace("\\", "/")).name).strip(". ")[-100:]
+        # Letters of every language stay, with their vowel signs. Only what a file system can't store is replaced.
+        plain = unicodedata.normalize("NFC", Path((file.filename or "").replace("\\", "/")).name)
+        name = "".join("_" if c in '<>:"/|?*' or unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") and c not in "\u200c\u200d" else c for c in plain)
+        while len(name.encode()) > 200:  # most systems allow 255 bytes, and a Kannada letter takes three
+            name = name[1:]
+        name = name.strip(". ")
         if not name or Path(name).suffix.lower() not in FILE_TYPES:
             raise HTTPException(400, "That file type can't be read. Use text, code, CSV or PDF.")
         if name.split(".")[0].strip().lower() in RESERVED:
@@ -505,6 +579,41 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
         return {"ok": True}
 
     # settings ---------------------------------------------------------------------
+    @app.get("/api/usage")
+    def usage(user: dict = Depends(me)):
+        """Used and left today. Everything comes from this server's own count, so looking costs no calls."""
+        cfg.refresh()
+        own, services = db.get_keys(user["id"]), []
+        for prov, p in cfg.providers.items():
+            key = own.get(prov) if prov in own else cfg.shared_key(prov)
+            if cfg.base_url(prov) is None or (cfg.needs_key(prov) and not key):
+                continue
+            tag, day = pool.key_tag(key or ""), pool.day(prov)
+            rows = []
+            for name, m in cfg.models.items():
+                if m["provider"] != prov:
+                    continue
+                used, limit = db.calls(day, tag, prov, name), m.get("rpd")
+                told = pool.told.get((tag, name))
+                told = told if told and told[0] == day else None
+                left = max(0, limit - used) if limit else None
+                sent, received = db.token_count(day, tag, prov, name)
+                block = pool.blocked(tag, name)
+                rows.append({"name": m.get("name", name), "used": used, "limit": limit, "left": left, "sent": sent,
+                             "received": received, "blocked": block[1] if block else None,
+                             "service_left": told[1] if told else None, "service_limit": told[2] if told else None})
+            used, limit = db.calls(day, tag, prov), p.get("rpd")
+            services.append({"id": prov, "label": p.get("label", prov), "used": used, "limit": limit,
+                             "left": max(0, limit - used) if limit else None, "resets_in": pool.resets_in(prov),
+                             "mine": prov in own, "offline": not cfg.needs_key(prov), "models": rows})
+        today = datetime.now(timezone.utc).date()
+        days = [str(today - timedelta(days=n)) for n in range(6, -1, -1)]
+        guest = None
+        if not user["admin"]:
+            guest = {"limit": cfg.setting("guest_daily_calls"),
+                     "used": sum(db.shared_calls(pool.day(p), user["id"], p) for p in cfg.providers)}
+        return {"services": services, "week": db.week(user["id"], days), "guest": guest}
+
     @app.get("/api/status")
     def status(user: dict = Depends(me)):
         cfg.refresh()
@@ -538,6 +647,22 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
                             for n, p in tools.allowed(user).items()],
                 "plugin_errors": tools.errors if user["admin"] else {}}
 
+    @app.get("/api/server")
+    def server(user: dict = Depends(me)):
+        """The computer Swarmer runs on. Only the owner sees its addresses and free space."""
+        cfg.refresh()
+        own = db.get_keys(user["id"])
+        connected = sum(bool(cfg.needs_key(p) and cfg.base_url(p) and (own.get(p) if p in own else cfg.shared_key(p)))
+                        for p in cfg.providers)  # a model on this computer needs no key and isn't a service
+        return info.describe(connected, bool(user["admin"]))
+
+    @app.get("/api/server/qr")
+    def server_qr(i: int = 0, user: dict = Depends(admin)):
+        known = info.addresses()
+        if not 0 <= i < len(known):
+            raise HTTPException(404, "There's no address to show.")
+        return Response(qr.svg(known[i]["url"]), media_type="image/svg+xml")
+
     def key_service(provider: str, user: dict) -> None:
         cfg.refresh()
         if provider not in cfg.providers:
@@ -561,7 +686,7 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
             raise HTTPException(403, "Only the owner can share a key.")
         key = tidy_key(key)
         if key and cfg.base_url(provider) is None:
-            raise HTTPException(400, "This service also needs its account ID in the .env file. Add it there and restart Swarm first.")
+            raise HTTPException(400, "This service also needs its account ID in the .env file. Add it there and restart Swarmer first.")
         db.set_key(user["id"], provider, "" if shared else key)
         if user["admin"]:
             db.set_shared_key(provider, key if shared else "")

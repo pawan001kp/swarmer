@@ -8,6 +8,7 @@ import asyncio
 import importlib.util
 import inspect
 import json
+import re
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,11 +18,30 @@ import httpx
 from .config import ROOT
 
 MAX_RESULT = 12000
+NEEDS_FILES = {"read_file", "table"}
+# Every description is sent along with every call and costs tokens, so these special tools are offered only when the
+# conversation has a word like these. Your own plugin can have one too: WHEN = r"pizza|dough". Without it, it's always offered.
+WHEN = {
+    "weather": r"weather|forecast|temperature|rain|snow|wind|humid|sunny|umbrella|climate|storm|monsoon|hot|cold|warm|degrees",
+    "currency": r"currenc|convert|conversion|exchange|rates?\b|pric|cost|money|budget|worth|pay|dollar|euro|rupee|pound|yen|"
+                r"yuan|usd|eur|inr|gbp|jpy|\$",
+    "units": r"convert|conversion|units?\b|measure|miles?\b|feet|foot|inch|yard|metre|meter|acre|hectare|litre|liter|gallon|"
+             r"ounce|pounds?\b|kilo|gram|celsius|fahrenheit|kelvin|megabyte|gigabyte|"
+             r"[\d.]+ ?(km|cm|mm|m|kg|g|mg|lbs?|oz|ft|in|mph|kmh|km/h|[kmgt]i?b|ml|l|c|f)\b",
+    "dates": r"date|day|week|month|year|time|when|until|ago|deadline|calendar|schedul|birth|age|old|clock|hour|"
+             r"(mon|tues|wednes|thurs|fri|satur|sun)day|tomorrow|tonight|\d{4}",
+    "github_repo": r"github|repo|readme|open.source|library|package",
+    "papers": r"papers?\b|arxiv|research|stud(y|ies)|literature|cit(e|ation)|journal|thesis|publication|publish|survey|scien",
+}
 
 
 def clean(text: str) -> str:
     """Broken halves of characters, which some pages and PDFs contain, can't be sent or saved."""
     return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def fits(when: str | None, text: str) -> bool:
+    return not when or bool(re.search(rf"(?<![a-z])({when})", text, re.I))
 
 
 @dataclass
@@ -59,9 +79,16 @@ class Tools:
         return {n: p for n, p in self.plugins.items() if (user["admin"] or not getattr(p, "ADMIN_ONLY", False))
                 and not (private and getattr(p, "GOES_ONLINE", True))}
 
-    def schemas(self, user: dict, private: bool = False) -> list[dict]:
+    def schemas(self, user: dict, private: bool = False, ctx: ToolContext | None = None,
+                about: str = "") -> list[dict]:
+        """What the model is told about the tools. ctx and about leave out the ones that could not help here."""
+        names = self.allowed(user, private)
+        if ctx and not (ctx.files.exists() and any(ctx.files.iterdir())):
+            names = {n: p for n, p in names.items() if n not in NEEDS_FILES}
+        if about.isascii():  # the words are English, so for other languages every tool stays
+            names = {n: p for n, p in names.items() if not about or fits(getattr(p, "WHEN", WHEN.get(n)), about)}
         return [{"type": "function", "function": {"name": n, "description": p.DESCRIPTION, "parameters": p.PARAMETERS}}
-                for n, p in self.allowed(user, private).items()]
+                for n, p in names.items()]
 
     async def run(self, name: str, arguments: str, ctx: ToolContext, approve) -> str:
         plugin = self.allowed(ctx.user, ctx.private).get(name)

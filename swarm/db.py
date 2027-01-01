@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -47,14 +48,25 @@ CREATE TABLE IF NOT EXISTS shared_keys(provider TEXT PRIMARY KEY, secret BLOB NO
 CREATE TABLE IF NOT EXISTS health(
   key_tag TEXT NOT NULL, model TEXT NOT NULL, success REAL NOT NULL, seconds REAL NOT NULL, updated REAL NOT NULL,
   PRIMARY KEY(key_tag, model));
+-- Added in version 3: words sent and received, for the usage table. Counted here, so it costs no extra calls.
+CREATE TABLE IF NOT EXISTS tokens(
+  day TEXT NOT NULL, key_tag TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, user_id INTEGER NOT NULL,
+  sent INTEGER NOT NULL, received INTEGER NOT NULL, PRIMARY KEY(day, key_tag, provider, model, user_id));
+-- Which chats a person starred and which folder they keep them in. Everyone has their own, also for a shared chat.
+CREATE TABLE IF NOT EXISTS marks(
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  starred INTEGER NOT NULL DEFAULT 0, folder TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id, chat_id));
+CREATE INDEX IF NOT EXISTS marks_chat ON marks(chat_id);
 -- The number of a removed person is never given to someone new, who would inherit their files and usage.
 CREATE TABLE IF NOT EXISTS removed(user_id INTEGER PRIMARY KEY);
 CREATE TRIGGER IF NOT EXISTS remember_removed AFTER DELETE ON users BEGIN INSERT OR IGNORE INTO removed VALUES(old.id); END;
 """
 NEXT_ID = ("(SELECT 1 + MAX((SELECT COALESCE(MAX(id),0) FROM users), (SELECT COALESCE(MAX(user_id),0) FROM removed), "
            "(SELECT COALESCE(MAX(user_id),0) FROM usage)))")
-VERSION = 2
+VERSION = 3
 SESSION_DAYS = 30
+MAX_FOLDERS = 30
 
 
 def hash_password(password: str) -> str:
@@ -82,6 +94,7 @@ class DB:
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA foreign_keys=ON")
         self.con.execute("PRAGMA journal_mode=WAL")
+        self.con.execute("PRAGMA synchronous=NORMAL")  # fewer disk writes; a power cut can lose the last moment, not the file
         self.con.executescript(SCHEMA)
         self.con.execute(f"PRAGMA user_version={VERSION}")
         self.fernet = Fernet(self._secret())
@@ -198,10 +211,41 @@ class DB:
     def chats(self, user_id: int) -> list[dict]:
         return self.all(
             "SELECT c.id,c.title,c.updated,c.private,c.owner=? AS mine,u.name AS owner_name,"
-            "(SELECT COUNT(*) FROM members m WHERE m.chat_id=c.id) AS shared "
-            "FROM chats c JOIN users u ON u.id=c.owner "
+            "(SELECT COUNT(*) FROM members m WHERE m.chat_id=c.id) AS shared,"
+            "COALESCE(k.starred,0) AS starred,COALESCE(k.folder,'') AS folder "
+            "FROM chats c JOIN users u ON u.id=c.owner LEFT JOIN marks k ON k.chat_id=c.id AND k.user_id=? "
             "WHERE c.owner=? OR c.id IN (SELECT chat_id FROM members WHERE user_id=?) ORDER BY c.updated DESC",
-            user_id, user_id, user_id)
+            user_id, user_id, user_id, user_id)
+
+    def mark(self, chat_id: str, user_id: int, starred: bool | None = None, folder: str | None = None) -> dict | None:
+        """Star a chat or put it in a folder, for this person only. None when they have too many folders already."""
+        with self.lock:
+            now = self.one("SELECT starred,folder FROM marks WHERE user_id=? AND chat_id=?", user_id, chat_id) or {"starred": 0, "folder": ""}
+            if starred is not None:
+                now["starred"] = int(starred)
+            if folder is not None:
+                others = {c["folder"] for c in self.chats(user_id) if c["folder"] and c["id"] != chat_id}
+                # "college" goes into the folder "College" instead of beside it.
+                folder = next((name for name in others if name.casefold() == folder.casefold()), folder)
+                if folder and folder not in others and len(others) >= MAX_FOLDERS:
+                    return None
+                now["folder"] = folder
+            if now["starred"] or now["folder"]:
+                self.run("INSERT OR REPLACE INTO marks(user_id,chat_id,starred,folder) VALUES(?,?,?,?)",
+                         user_id, chat_id, now["starred"], now["folder"])
+            else:
+                self.run("DELETE FROM marks WHERE user_id=? AND chat_id=?", user_id, chat_id)
+        return {"starred": bool(now["starred"]), "folder": now["folder"]}
+
+    def search(self, user_id: int, words: str, limit: int = 30) -> list[dict]:
+        """Chats this person may read with these words in the name or in a message. `found` is the latest such message."""
+        like = "%" + re.sub(r"([\\%_])", r"\\\1", words) + "%"
+        return self.all(
+            "SELECT c.id,c.title,(SELECT m.content FROM messages m WHERE m.chat_id=c.id AND m.content LIKE ? ESCAPE '\\' "
+            "ORDER BY m.id DESC LIMIT 1) AS found FROM chats c "
+            "WHERE (c.owner=? OR c.id IN (SELECT chat_id FROM members WHERE user_id=?)) "
+            "AND (c.title LIKE ? ESCAPE '\\' OR found IS NOT NULL) ORDER BY c.updated DESC LIMIT ?",
+            like, user_id, user_id, like, limit)
 
     def chat(self, chat_id: str, user_id: int) -> dict | None:
         """The chat, only if this person owns it or it is shared with them."""
@@ -230,6 +274,22 @@ class DB:
     def count_call(self, day: str, key_tag: str, provider: str, model: str, user_id: int, shared: bool) -> None:
         self.run("INSERT INTO usage VALUES(?,?,?,?,?,?,1) ON CONFLICT DO UPDATE SET calls=calls+1",
                  day, key_tag, provider, model, user_id, int(shared))
+
+    def count_tokens(self, day: str, key_tag: str, provider: str, model: str, user_id: int, sent: int, received: int) -> None:
+        self.run("INSERT INTO tokens VALUES(?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET sent=sent+excluded.sent, "
+                 "received=received+excluded.received", day, key_tag, provider, model, user_id, sent, received)
+
+    def token_count(self, day: str, key_tag: str, provider: str, model: str) -> tuple[int, int]:
+        row = self.one("SELECT COALESCE(SUM(sent),0) AS s, COALESCE(SUM(received),0) AS r FROM tokens "
+                       "WHERE day=? AND key_tag=? AND provider=? AND model=?", day, key_tag, provider, model)
+        return row["s"], row["r"]
+
+    def week(self, user_id: int, days: list[str]) -> list[dict]:
+        """What this person used on each of these days, over all services."""
+        marks = ",".join("?" * len(days))
+        calls = {r["day"]: r["n"] for r in self.all(f"SELECT day, SUM(calls) AS n FROM usage WHERE user_id=? AND day IN ({marks}) GROUP BY day", user_id, *days)}
+        words = {r["day"]: r["n"] for r in self.all(f"SELECT day, SUM(sent+received) AS n FROM tokens WHERE user_id=? AND day IN ({marks}) GROUP BY day", user_id, *days)}
+        return [{"day": d, "calls": calls.get(d, 0), "tokens": words.get(d, 0)} for d in days]
 
     def calls(self, day: str, key_tag: str, provider: str, model: str | None = None) -> int:
         sql = "SELECT COALESCE(SUM(calls),0) AS n FROM usage WHERE day=? AND key_tag=? AND provider=?"

@@ -1,4 +1,4 @@
-"""Installs what Swarm needs the first time, then starts it. start.bat, start.sh and start.command all run this file.
+"""Installs what Swarmer needs the first time, then starts it. start.bat, start.sh and start.command all run this file.
 
   python start.py                   install if needed, start, open the browser
   python start.py --port 9000       use another port
@@ -40,15 +40,15 @@ def make_venv():
         try:
             shutil.rmtree(VENV)
         except OSError as e:
-            sys.exit(f"The old venv folder could not be removed ({e}).\nStop Swarm if it is running, then try again.")
-    print("Setting up Python for Swarm...", flush=True)
+            sys.exit(f"The old venv folder could not be removed ({e}).\nStop Swarmer if it is running, then try again.")
+    print("Setting up Python for Swarmer...", flush=True)
     made = subprocess.run([sys.executable, "-m", "venv", str(VENV)], stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, universal_newlines=True, errors="replace")
     if made.returncode == 0:
         return
     shutil.rmtree(VENV, ignore_errors=True)
     if "ensurepip" in made.stdout and shutil.which("apt"):
-        sys.exit("One part of Python is missing. Run this, then start Swarm again:\n\n"
+        sys.exit("One part of Python is missing. Run this, then start Swarmer again:\n\n"
                  f"  sudo apt install python{sys.version_info[0]}.{sys.version_info[1]}-venv\n")
     sys.exit(f"{made.stdout.strip()}\n\nPython could not make the folder {VENV}. The reason is above.")
 
@@ -72,17 +72,17 @@ def install():
         return
     said = LOG.read_text(encoding="utf-8", errors="replace")
     if any(sign in said for sign in OFFLINE):
-        sys.exit("Swarm could not download what it needs. Check your internet connection, then start it again.\n"
+        sys.exit("Swarmer could not download what it needs. Check your internet connection, then start it again.\n"
                  f"If a proxy or firewall is in the way, the details are in {LOG}")
     if "CERTIFICATE_VERIFY_FAILED" in said:
         sys.exit("The download was refused because the connection isn't trusted. A work or school network, an antivirus "
                  f"program or a wrong clock can cause this. Try another network. The details are in {LOG}")
     if "No space left" in said:
-        sys.exit("The disk is full. Free about 300 MB, then start Swarm again.")
+        sys.exit("The disk is full. Free about 300 MB, then start Swarmer again.")
     print("\n".join(said.splitlines()[-15:]))
     sys.exit(f"\nThe install didn't finish. The last lines are above and the rest is in {LOG}\n"
              f"This is Python {sys.version.split()[0]}. If it is very new, some packages may not support it yet: "
-             "install the version before it from python.org, delete the venv folder and start Swarm again.")
+             "install the version before it from python.org, delete the venv folder and start Swarmer again.")
 
 
 def run(command):
@@ -98,7 +98,7 @@ def run(command):
 
 def main():
     if sys.version_info < (3, 10):
-        sys.exit(f"Swarm needs Python 3.10 or newer, and this is {sys.version.split()[0]}. Get it from python.org/downloads")
+        sys.exit(f"Swarmer needs Python 3.10 or newer, and this is {sys.version.split()[0]}. Get it from python.org/downloads")
     args = sys.argv[1:]
     if "-h" in args or "--help" in args:
         print(__doc__)

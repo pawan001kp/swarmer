@@ -1,5 +1,28 @@
 # Changes
 
+## 1.2.0, not released yet
+
+**New**
+- A new name, Swarmer (it was Swarm), and a logo: a bee whose stripes make an S. File and setting names with "swarm" in them stay as they were, so nothing you have breaks.
+- Your phone and laptop stay in step: a question, an answer or a star on one appears on the other by itself.
+- A new look: a black canvas where every model has its own card and you can read what it's writing while it writes. Drag to move, scroll or use the buttons to zoom. Light is still there, in Settings, under Account.
+- **Usage:** requests used and left for every model, tokens, and the last seven days. Swarm counts this itself, so looking costs nothing.
+- **Chats:** stars for the important ones, folders, search inside messages, and download as a file.
+- **Devices:** the server's state, the address for other devices and a QR code for the phone, in Settings. `setup/` has one file each for the server laptop, the main laptop and the phone.
+- Listen to an answer, and edit a question and ask it again.
+- New plugins: Wikipedia, research papers, weather, currencies, GitHub projects, dates, units and tables.
+- `bench.py` compares the team with one model working alone.
+
+**Better**
+- A part that hangs moves to another model after 45 seconds instead of 120.
+- About a third less text is sent to the models for the same work: tools are described only when a question needs them, and the model that combines the parts sees long ones shortened.
+- The server uses less memory and is almost still when nobody is asking.
+- File names in Kannada, Hindi and other languages are kept as they are.
+
+**Coming from 1.1**
+- Replace the program files and keep `data` and `.env`. Your accounts, chats and keys carry over.
+
+
 ## 1.1.0, not released yet
 
 The first version meant for everyone, not only its author.

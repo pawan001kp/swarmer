@@ -15,7 +15,7 @@ On Windows, write `venv\Scripts\python` instead of `venv/bin/python`. The tests 
 
 ## Add or fix a model
 
-Everything is in `config/models.json`, which Swarm reads again whenever it changes.
+Everything is in `config/models.json`, which Swarmer reads again whenever it changes.
 
 1. Add the model under `models`, with the service's exact id for it:
 
@@ -39,7 +39,7 @@ These are optional for a model:
 
 The list order counts most, but a model that has just failed or was slow drops a few places. The effect halves every half hour.
 
-If the file has a mistake, a running Swarm keeps using the last good version and shows the owner what is wrong.
+If the file has a mistake, a running Swarmer keeps using the last good version and shows the owner what is wrong.
 
 ## Add a service
 
@@ -62,7 +62,7 @@ The service needs an OpenAI-style API. Most have one. Add it under `providers`:
 - `parallel` is how many requests may run at once. `rpm` and `rpd` are the most requests a minute and a day. Take them from the service's own page and link to it in your pull request.
 - `"private": true` lets private chats use the service. Only suggest it for a service whose terms say it doesn't train on free prompts, and link to that sentence.
 
-Two more settings are about testing a key. Swarm normally asks for `/models` with the key, and a wrong key is refused there. Some services show that list to anyone, which would make every key look right:
+Two more settings are about testing a key. Swarmer normally asks for `/models` with the key, and a wrong key is refused there. Some services show that list to anyone, which would make every key look right:
 
 - `"key_check": "/key"` is a path that answers only when the key is right. Use it if the service has one, as OpenRouter does.
 - `"open_list": true` makes the test ask a model for one word instead, which uses up one free question. Use it if there is no such path, as for NVIDIA.
@@ -77,7 +77,7 @@ Sign-up links, free limits and terms change without notice. Corrections are very
 
 ## Add a plugin
 
-A plugin is one Python file that models can ask Swarm to run.
+A plugin is one Python file that models can ask Swarmer to run.
 
 1. Copy `plugins/_example.py` to a new name without the underscore. Files that start with an underscore are ignored.
 2. Set `NAME`, `DESCRIPTION` (it tells models when to use the plugin) and `PARAMETERS` (its inputs, as a JSON schema).
@@ -86,7 +86,7 @@ A plugin is one Python file that models can ask Swarm to run.
    - `ASK_FIRST = True` if it sends, deletes, buys or changes anything. The person then sees Allow and Don't allow.
    - `ADMIN_ONLY = True` if friends shouldn't have it.
    - `GOES_ONLINE = False` only if nothing leaves the computer. Only those plugins work in private chats.
-5. Restart Swarm. If the plugin has a mistake, Settings shows the owner what it is.
+5. Restart Swarmer. If the plugin has a mistake, Settings shows the owner what it is.
 
 Models choose the inputs, and a web page or file can influence them. Treat every input as untrusted: check paths, limit sizes and never pass text to a shell. A plugin runs with full access to the computer, so one in this repository should be short enough to read in a minute.
 

@@ -7,7 +7,7 @@ import json
 import re
 import time
 from collections import defaultdict, deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -95,6 +95,7 @@ class Pool:
         self.tokens: dict = defaultdict(deque)  # (key, model) -> (time, tokens)
         self.resting: dict = {}  # (key, provider or model) -> (until, reason)
         self.slots: dict = {}
+        self.told: dict = {}  # (key, model) -> (day, calls left, daily limit) as the service itself reported it
         self.health: dict = {(h["key_tag"], h["model"]): (h["success"], h["seconds"], h["updated"]) for h in db.health()}
 
     @staticmethod
@@ -104,6 +105,24 @@ class Pool:
     def day(self, provider: str) -> str:
         zone = self.cfg.providers[provider].get("day_resets_in")
         return datetime.now(ZoneInfo(zone) if zone else timezone.utc).strftime("%Y-%m-%d")
+
+    def resets_in(self, provider: str) -> int:
+        """Seconds until this service starts a new day."""
+        zone = self.cfg.providers[provider].get("day_resets_in")
+        now = datetime.now(ZoneInfo(zone) if zone else timezone.utc)
+        midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), now.tzinfo)
+        return int(midnight.timestamp() - now.timestamp())
+
+    def listen(self, tag: str, name: str, headers) -> None:
+        """Some services put the calls left today in the headers of every reply, so reading it is free."""
+        prov = self.cfg.models[name]["provider"]
+        if not self.cfg.providers[prov].get("daily_headers"):
+            return
+        try:
+            left, limit = int(headers["x-ratelimit-remaining-requests"]), int(headers["x-ratelimit-limit-requests"])
+        except (KeyError, ValueError):
+            return
+        self.told[tag, name] = (self.day(prov), max(0, left), limit)
 
     def slot(self, tag: str, provider: str) -> asyncio.Semaphore:
         if (tag, provider) not in self.slots:
@@ -200,11 +219,13 @@ class Pool:
         self.db.count_call(self.day(prov), tag, prov, name, user_id, shared)
         return entry
 
-    async def stream(self, name: str, key: str, messages: list[dict], tools: list[dict] | None = None, limit: int | None = None):
+    async def stream(self, name: str, key: str, messages: list[dict], tools: list[dict] | None = None, limit: int | None = None,
+                     hurry: float | None = None):
         """Yields ("text", str) while the model writes, then ("done", assistant_message).
 
         Also ("restart", "") when the text so far turned out to be reasoning, and ("cut", "") before "done" when the
         model stopped at its length limit. Anything wrong is a ModelError, so the next model can be tried.
+        hurry: give up after this many silent seconds, when another model could take over.
         """
         model = self.cfg.models[name]
         base = self.cfg.base_url(model["provider"])
@@ -214,18 +235,20 @@ class Pool:
         if tools:
             body["tools"] = tools
         headers = {"Authorization": f"Bearer {key}"} if key else {}
-        text, half, calls, think, finished = "", "", [], ThinkFilter(), None
-        patience = float(prov.get("timeout", 120))
+        text, half, calls, think, finished, exact = "", "", [], ThinkFilter(), None, None
+        longest = float(prov.get("timeout", 120))
+        patience = min(longest, hurry or longest)
         begun = progress = time.monotonic()
         try:
             async with self.http.stream("POST", base + "/chat/completions", json=body, headers=headers,
                                         timeout=httpx.Timeout(patience, connect=10)) as r:
+                self.listen(self.key_tag(key), name, r.headers)
                 if r.status_code != 200:
                     raise self._error(r, (await r.aread()).decode("utf-8", "replace"))
                 lines = r.aiter_lines()
                 while True:
                     # Keep-alive lines don't count: the model has to make progress, and to finish at some point.
-                    left = min(progress + patience, begun + 5 * patience) - time.monotonic()
+                    left = min(progress + patience, begun + 5 * longest) - time.monotonic()
                     line = await asyncio.wait_for(_next(lines), max(0.01, left))
                     if line is None:
                         break
@@ -240,6 +263,9 @@ class Pool:
                         continue
                     if chunk.get("error"):
                         raise ModelError("the service stopped partway", wait=30)
+                    counted = chunk.get("usage")  # the exact number of tokens, from the services that send it
+                    if isinstance(counted, dict) and isinstance(counted.get("completion_tokens"), int):
+                        exact = (int(counted.get("prompt_tokens") or 0), counted["completion_tokens"])
                     for choice in (chunk.get("choices") or [])[:1]:
                         choice = choice or {}
                         delta = choice.get("delta") or {}
@@ -278,6 +304,8 @@ class Pool:
                 c.pop("index", None)
                 c.setdefault("id", f"call_{n}")
             message["tool_calls"] = calls
+        if exact:
+            yield "tokens", exact
         if finished == "length":
             yield "cut", ""
         yield "done", message
@@ -288,7 +316,7 @@ class Pool:
         prov, base = self.cfg.providers[provider], self.cfg.base_url(provider)
         label = prov.get("label", provider)
         if base is None:
-            return False, f"{label} also needs its account ID in the .env file. Add it there and restart Swarm."
+            return False, f"{label} also needs its account ID in the .env file. Add it there and restart Swarmer."
         ask = {"headers": {"Authorization": f"Bearer {key}"} if key else {}, "timeout": httpx.Timeout(20, connect=8),
                "follow_redirects": False}
         mine = {n: m for n, m in self.cfg.models.items() if m["provider"] == provider}
@@ -306,7 +334,7 @@ class Pool:
                 have = None
             missing = [m.get("name", n) for n, m in mine.items() if have is not None and m["id"].removesuffix(":latest") not in have]
             if mine and len(missing) == len(mine):
-                return False, f"{label} accepted the request, but has none of the models Swarm uses. Update their ids in config/models.json."
+                return False, f"{label} accepted the request, but has none of the models Swarmer uses. Update their ids in config/models.json."
             if not prov.get("key_check") and (prov.get("open_list") or have is None):
                 refused = await self._try_chat(provider, key, user_id, {n: m for n, m in mine.items() if m.get("name", n) not in missing}, ask)
                 if refused:
@@ -335,7 +363,7 @@ class Pool:
             if self._error(r, r.text).whole_provider:
                 break
         if r is not None and r.status_code in (400, 404, 422) and not self._error(r, r.text).whole_provider:
-            return f"{label} didn't accept any of the models Swarm tried. Update their ids in config/models.json."
+            return f"{label} didn't accept any of the models Swarmer tried. Update their ids in config/models.json."
         return self._why_not(r, label) if r is not None else None
 
     def _why_not(self, r: httpx.Response, label: str) -> str:

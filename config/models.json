@@ -6,14 +6,15 @@
     "history_messages": 8,
     "summarise_after": 14,
     "guest_daily_calls": 30,
-    "tool_rounds": 5
+    "tool_rounds": 5,
+    "switch_after_seconds": 45
   },
 
   "providers": {
     "google": {"label": "Google AI Studio", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "key_env": "GOOGLE_API_KEY", "parallel": 3, "rpm": 10, "day_resets_in": "America/Los_Angeles",
       "signup": "https://aistudio.google.com/app/apikey", "recommended": true,
       "why": "A good first key: quick models for most jobs. Needs only a Google account."},
-    "groq": {"label": "Groq", "base_url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY", "parallel": 3, "rpm": 10, "private": true,
+    "groq": {"label": "Groq", "base_url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY", "parallel": 3, "rpm": 10, "daily_headers": true, "private": true,
       "signup": "https://console.groq.com/keys", "recommended": true,
       "why": "Very fast. Marked private here, so private chats can use it."},
     "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY", "parallel": 3, "rpm": 20, "rpd": 50, "key_check": "/key",
@@ -37,8 +38,8 @@
   },
 
   "models": {
-    "helium": {"provider": "google", "id": "gemini-helium", "name": "Gemini Helium", "rpd": 20, "good_for": "care"},
-    "hydrogen": {"provider": "google", "id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "rpd": 20, "good_for": "care"},
+    "helium": {"provider": "google", "id": "gemini-helium", "name": "Gemini Helium", "rpd": 20, "switch_after_seconds": 90, "good_for": "care"},
+    "hydrogen": {"provider": "google", "id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "rpd": 20, "switch_after_seconds": 90, "good_for": "care"},
     "flash": {"provider": "google", "id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "rpd": 20},
     "flash-lite": {"provider": "google", "id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite", "rpd": 500, "good_for": "speed"},
     "flash-3.6": {"provider": "google", "id": "gemini-3.6-flash", "name": "Gemini 3.6 Flash", "rpd": 20},
@@ -61,7 +62,7 @@
     "kimi-k2.5": {"provider": "cloudflare", "id": "@cf/moonshotai/kimi-k2.5", "name": "Kimi K2.5", "max_tokens": 4000, "good_for": "care"},
     "command": {"provider": "cohere", "id": "command-a-plus-05-2026", "name": "Command A+"},
     "glm-air": {"provider": "zai", "id": "glm-4.7-flash", "name": "GLM-4.7-Flash", "good_for": "speed"},
-    "offline-coder": {"provider": "offline", "id": "qwen2.5-coder:1.5b", "name": "Qwen Coder 1.5B (offline)", "max_tokens": 800, "tools": false}
+    "offline-coder": {"provider": "offline", "id": "qwen2.5-coder:1.5b", "name": "Qwen Coder 1.5B (offline)", "max_tokens": 800, "tools": false, "switch_after_seconds": 600}
   },
 
   "roles": {

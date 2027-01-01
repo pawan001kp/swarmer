@@ -1,5 +1,5 @@
 name: An idea
-description: Something Swarm should do or do differently
+description: Something Swarmer should do or do differently
 labels: [idea]
 body:
   - type: textarea

@@ -1,5 +1,6 @@
 // Settings. Each tab is one function that fills the sheet.
 import { api, attempt, h, loadDefaults, post, saved, session, sureButton, toast } from "./dom.js";
+import { devicesTab } from "./devices.js";
 import { serviceList } from "./services.js";
 import { page, visit } from "./shell.js";
 import { summaryList } from "./welcome.js";
@@ -15,10 +16,10 @@ const redraw = () => openSettings(location.hash.split("/")[2]);
 const TABS = {
   about: ["About you", async () => {
     const profile = await api("/profile").catch(error => { if (error.missing) return null; throw error; });
-    if (!profile) return [h("p", {}, "This server doesn't have welcome questions yet. Update Swarm to use them.")];
+    if (!profile) return [h("p", {}, "This server doesn't have welcome questions yet. Update Swarmer to use them.")];
     const set = Object.keys(profile.answers || {}).length > 0;
-    return [h("h2", {}, set ? "How Swarm is set up for you" : "Nothing here yet"),
-      set ? summaryList(profile.summary) : h("p", { class: "soft" }, "Answer a few short questions and Swarm will adapt its tone, detail and choice of models to you."),
+    return [h("h2", {}, set ? "How Swarmer is set up for you" : "Nothing here yet"),
+      set ? summaryList(profile.summary) : h("p", { class: "soft" }, "Answer a few short questions and Swarmer will adapt its tone, detail and choice of models to you."),
       h("p", { class: "buttons" }, h("a", { class: "btn", href: "#/welcome" }, set ? "Answer the questions again" : "Answer the questions"),
         set && sureButton("Clear this", "Clear it for good?", async () => { await api("/profile", { method: "DELETE" }); await loadDefaults(); toast("Cleared"); redraw(); })),
       h("p", { class: "soft" }, "Only you have this profile. It's stored on this server and shapes what models are told when you ask something.")];
@@ -42,13 +43,15 @@ const TABS = {
     const about = model => model.blocked ? `Resting: ${model.blocked}` : model.roles.map(role => JOBS[role]).filter(Boolean).join(", ");
     const errors = Object.entries(status.plugin_errors || {});
     return [status.config_error && h("p", { class: "notice" }, status.config_error),
-      h("h2", {}, "Models"), h("p", { class: "soft" }, "Requests used today. Models of one service can share one daily limit."),
+      h("h2", {}, "Models"), h("p", { class: "soft" }, "What each model is good at, and its requests today. ", h("a", { href: "#/usage" }, "See everything you've used and what's left")),
       ready.length ? rows(ready.map(m => row(m.name, about(m), usage(m)))) : h("p", {}, "No models are connected yet. ", h("a", { href: "#/settings/keys" }, "Add a service first.")),
       off.length > 0 && [h("h2", {}, "Not connected"), h("p", { class: "soft" }, "These need a key for their service."), rows(off.map(m => row(m.name, about(m))))],
       h("h2", {}, "Tools"), h("p", { class: "soft" }, "Models can ask to use these while they work."),
       errors.map(([file, problem]) => h("p", { class: "notice" }, `${file} couldn't be loaded. ${problem}`)),
       rows(status.plugins.map(p => row(p.name.replace(/_/g, " "), p.about.split(". ")[0].replace(/\.$/, "") + (p.ask ? ". Asks you first." : "."))))];
   }],
+
+  devices: ["Devices", devicesTab],
 
   files: ["Files", async () => {
     const files = await api("/files"), size = bytes => bytes > 1e6 ? (bytes / 1e6).toFixed(1) + " MB" : Math.ceil(bytes / 1e3) + " KB";
@@ -89,10 +92,10 @@ const TABS = {
   account: ["Account", async () => {
     const old = h("input", { type: "password", required: true, autocomplete: "current-password" });
     const fresh = h("input", { type: "password", required: true, minlength: "8", autocomplete: "new-password" });
-    const themes = [["", "Same as this device"], ["light", "Light"], ["dark", "Dark"]];
+    const themes = [["", "Black"], ["light", "Light"], ["auto", "Same as this device"]], now = ["light", "auto"].includes(saved.get("theme")) ? saved.get("theme") : "";
     const choose = theme => { saved.set("theme", theme); if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; };
     return [h("h2", {}, "Look"), h("fieldset", { class: "ways" }, h("legend", { class: "offscreen" }, "Theme"), themes.map(([value, name]) =>
-        h("label", {}, h("input", { type: "radio", name: "theme", value, checked: (saved.get("theme") || "") === value, onchange: () => choose(value) }), h("span", {}, name)))),
+        h("label", {}, h("input", { type: "radio", name: "theme", value, checked: now === value, onchange: () => choose(value) }), h("span", {}, name)))),
       h("h2", {}, "Change password"), h("form", { class: "stack", onsubmit: attempt(async event => {
         event.preventDefault();
         await post("/password", { old: old.value, new: fresh.value });
