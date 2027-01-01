@@ -67,6 +67,13 @@ esac
 
 echo "This sets up this laptop as your Swarmer server. Each step is a question, and n skips it."
 
+# Mint and Ubuntu leave out a small part of Python that Swarmer needs for its own folder of packages.
+if [ ! -x venv/bin/python ] && ! python3 -c 'import ensurepip' 2>/dev/null; then
+  if ask "First: install the missing Python part (python3-venv)? Needs your password and internet."; then
+    { sudo apt-get update -q && sudo apt-get install -y python3-venv; } || failed
+  fi
+fi
+
 if ask "1 of 4. Start Swarmer with this computer, and again if it ever stops?"; then bash install-service.sh || failed; fi
 
 if [ -e "$LID" ]; then

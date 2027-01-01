@@ -47,9 +47,24 @@ The second command shows the setup code, which the page asks for the first time.
 
 | Device | File in `setup/` |
 |---|---|
-| The laptop that runs Swarmer all day | `SERVER-LAPTOP-setup.sh` (Linux) |
+| The laptop that runs Swarmer all day | `SERVER-LAPTOP-setup.sh`, and later `SERVER-LAPTOP-update.sh` (Linux) |
 | The laptop you work on | `MAIN-LAPTOP-open-swarmer.bat` (Windows) or `.sh` (Mac, Linux) |
 | Your phone | `PHONE-read-me.md` |
+
+### An old laptop as the server
+
+On a fresh Linux Mint or Ubuntu, open a terminal and run these one at a time:
+
+```
+sudo apt install git
+git clone https://github.com/YOUR-USERNAME/swarmer.git
+cd swarmer
+bash setup/SERVER-LAPTOP-setup.sh
+```
+
+It asks before each change, and shows the address for your other devices at the end. To make the owner's account from another device you need the setup code: `journalctl --user -u swarm -n 30` shows it. Making the account on the server laptop itself needs no code.
+
+When there's a new version, run `bash setup/SERVER-LAPTOP-update.sh` in the same folder. It keeps your chats and keys.
 
 ## Use it from your phone
 
@@ -136,7 +151,7 @@ To use a model on your own computer, install [Ollama](https://ollama.com) and ru
 ## Look after it
 
 - **Back up** the `data` folder while Swarmer is stopped, and `.env` if you made one. Keep both private. Without `data/secret.key`, saved keys can't be read.
-- **Update** by replacing the program files with the new version and starting it again. Keep `data`, `.env`, and your own changes in `config` and `plugins`.
+- **Update** with `bash setup/SERVER-LAPTOP-update.sh` if you used `git clone` on Linux. Otherwise by replacing the program files with the new version and starting it again. Keep `data`, `.env`, and your own changes in `config` and `plugins`.
 - **Forgotten password:** run `manage.py password` the same way as `manage.py check` above.
 - **Another port:** make a file called `.env` in the folder with the line `SWARM_PORT=8090`. [.env.example](.env.example) lists the other settings.
 - **Keep it running on Linux:** `bash install-service.sh` starts Swarmer with the computer.

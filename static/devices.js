@@ -66,6 +66,7 @@ export async function devicesTab() {
         : h("p", {}, "No address is known for other devices. Swarmer may be set to this computer only, be in Docker, or have no network."),
     owner && [h("h2", {}, "Setup files"), h("p", { class: "soft" }, "They're in Swarmer's setup folder. Each name says where to use it."),
       h("ul", { class: "rows" }, row("SERVER-LAPTOP-setup.sh", "Run it on the old laptop. It keeps Swarmer on with the lid closed and saves power."),
+        row("SERVER-LAPTOP-update.sh", "Run it there later to get a new version from GitHub. Your chats and keys stay."),
         row("MAIN-LAPTOP-open-swarmer", "Copy it to your main laptop. It opens Swarmer in its own window: .bat for Windows, .sh for Mac and Linux."),
         row("PHONE-read-me.md", "How to put Swarmer on your phone's home screen."))]];
 }

@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 data/
+data-before-update/
 *.db
 *.db-shm
 *.db-wal
