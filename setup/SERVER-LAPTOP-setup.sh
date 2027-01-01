@@ -131,7 +131,7 @@ elif ask "4 of 4. Turn the screen off after 5 minutes without use?"; then
 fi
 
 echo
-if [ -x venv/bin/python ]; then
+if [ -x venv/bin/python ] && venv/bin/python -c 'import fastapi, cryptography' 2>/dev/null; then
   venv/bin/python - <<'PY'
 import os
 import time
