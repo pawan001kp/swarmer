@@ -52,7 +52,7 @@ def answer(path, column: str, group_by: str) -> str:
         data = f.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         return "This file is too large. The limit is 30 MB."
-    text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", "replace")
+    text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", "replace").replace("\0", "")  # Python 3.10 can't read a table with empty bytes in it
     text = text.lstrip("\r\n")
     first = text.split("\n", 1)[0]
     rows = csv.reader(io.StringIO(text, newline=""), delimiter=max(",;\t|", key=first.count))
