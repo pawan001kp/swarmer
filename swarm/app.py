@@ -33,6 +33,7 @@ from .db import DB, MAX_FOLDERS, SESSION_DAYS
 from .orchestrator import Orchestrator, wrote
 from .providers import Pool, looks_like_key
 from .server_info import ServerInfo
+from .local import SERVICE as LOCAL, SUGGESTED, Local, LocalError
 from .team import JOBS, STAFF, WORKERS, TeamError, check_address, one_line, slug
 from .tools import Tools
 from .tools import clean as clean_text
@@ -175,6 +176,7 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
     pool = Pool(cfg, db, http)
     tools = Tools(data=db.folder)
     boss = Orchestrator(cfg, db, pool, tools)
+    local = Local(cfg, pool.http)
     tries: dict = defaultdict(deque)
     counting = threading.Lock()
 
@@ -187,6 +189,7 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
             task.cancel()
         if tasks:
             await asyncio.wait(tasks, timeout=5)  # so they can save what they have
+        await local.stop()
         await tools.stop()
         await pool.http.aclose()
 
@@ -870,6 +873,26 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
         return {"staff": staff, "models": models, "services": services, "parts": int(cfg.setting("max_tasks")),
                 "notes": cfg.team_notes if user["admin"] else []}
 
+    @app.get("/api/team/now")
+    async def team_now(user: dict = Depends(me)):
+        """Every connected model as an employee: its jobs, and what it's doing. Other people's parts stay private."""
+        out, here = [], {m["id"] for m in await local.installed() or []}
+        for name, m in cfg.models.items():
+            key = key_of(m["provider"], user)
+            if key is None:
+                continue
+            tag = pool.key_tag(key)
+            doing = [{"role": w["role"], "part": w["part"] if w["user"] == user["id"] else "", "mine": w["user"] == user["id"],
+                      "seconds": int(time.time() - w["since"])} for w in boss.working if w["model"] == name]
+            stop, left = pool.blocked(tag, name), pool.calls_left(tag, name)
+            lines = {j: cfg.roles[j].index(name) for j in JOBS if name in cfg.roles[j]}
+            out.append({"id": name, "name": m.get("name", name), "service": cfg.providers[m["provider"]].get("label", m["provider"]),
+                        "good_for": m.get("good_for"), "backup": bool(m.get("backup")), "jobs": sorted(lines, key=lines.get),
+                        "agents": [a for a, about in cfg.agents.items() if about["model"] == name],
+                        "doing": doing, "resting": "not on this computer yet" if m["provider"] == LOCAL and m["id"] not in here else stop[1] if stop else None,
+                        "today": db.calls(pool.day(m["provider"]), tag, m["provider"], name), "left": None if left == float("inf") else max(0, left)})
+        return out
+
     @app.post("/api/team/services")
     def add_service(label: str = Body(), address: str = Body(), private: bool = Body(False), needs_key: bool = Body(True),
                     user: dict = Depends(admin)):
@@ -991,6 +1014,69 @@ def make_app(data: Path | None = None, http=None) -> FastAPI:
         if not 2 <= parts <= 8:
             raise HTTPException(400, "Choose a number from 2 to 8.")
         return change_team(lambda t: t.update(parts=parts))
+
+    # Models on this computer, the backup for when online services fail ------------------
+    def local_entries(t: dict, model: str) -> list[str]:
+        return [n for n, m in t["models"].items() if m.get("provider") == LOCAL and m.get("id") == model]
+
+    def set_backup(model: str, on: bool) -> None:
+        def edit(t):
+            have = local_entries(t, model)
+            if on and not have:
+                have = [free_name(slug(model) or "local", cfg.models)]
+                t["models"][have[0]] = {"provider": LOCAL, "id": model, "name": f"{model[:40]} (this computer)", "jobs": [], "tools": False}
+            for n in have:
+                t["models"][n]["backup"] = on
+        change_team(edit)
+
+    @app.get("/api/local")
+    async def local_models(user: dict = Depends(admin)):
+        cfg.refresh()
+        found = await local.installed()
+        backups = {m["id"] for m in cfg.models.values() if m.get("backup")}
+        return {"running": found is not None, "models": [{**m, "backup": m["id"] in backups} for m in found or []],
+                "suggested": SUGGESTED, "free": local.free_space(), "pull": local.pull}
+
+    @app.post("/api/local/pull")
+    async def local_pull(model: str = Body(embed=True), user: dict = Depends(admin)):
+        model = model.strip()
+        if model and ":" not in model:
+            model += ":latest"  # the name Ollama lists it under
+        cfg.refresh()
+        try:
+            local.start(model, lambda done: set_backup(done, True))
+        except LocalError as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True}
+
+    @app.post("/api/local/stop")
+    async def local_stop(user: dict = Depends(admin)):
+        await local.stop()
+        return {"ok": True}
+
+    @app.post("/api/local/backup")
+    async def local_backup(model: str = Body(), on: bool = Body(), user: dict = Depends(admin)):
+        if on and model not in [m["id"] for m in await local.installed() or []]:
+            raise HTTPException(400, "This model isn't on this computer. Download it first.")
+        set_backup(model, on)
+        return {"ok": True}
+
+    @app.post("/api/local/remove")
+    async def local_remove(model: str = Body(embed=True), user: dict = Depends(admin)):
+        try:
+            await local.remove(model)
+        except LocalError as e:
+            raise HTTPException(400, str(e))
+
+        def edit(t):
+            gone = local_entries(t, model)
+            for n in gone:
+                del t["models"][n]
+            for a in t["agents"].values():
+                if a.get("model") in gone:
+                    a["model"] = None
+        change_team(edit)
+        return {"ok": True}
 
     def tidy_key(key: str) -> str:
         key = key.strip()

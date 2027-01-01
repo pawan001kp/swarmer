@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import json
 import re
 import time
@@ -11,7 +13,7 @@ from typing import NamedTuple
 from . import onboarding
 from .config import Config
 from .db import DB
-from .providers import TOO_LONG, BudgetUsed, Full, ModelError, NoModelLeft, Pool, estimate_tokens
+from .providers import TOO_LONG, BudgetUsed, Full, ModelError, NoModelLeft, Pool, Unreachable, estimate_tokens
 from .skills import Skills
 from .tools import ToolContext, Tools
 from .tools import clean as clean_text
@@ -114,6 +116,9 @@ def clean_plan(raw: dict, limit: int, workers=WORK_ROLES) -> list[dict]:
         t["needs"] = list(dict.fromkeys(ids[str(x)] for x in needs if ids.get(str(x)) in seen))
         seen.add(t["id"])
     return tasks
+
+
+PART = contextvars.ContextVar("part", default="")  # the title of the part that is being worked on
 
 
 class Reply(NamedTuple):
@@ -224,11 +229,22 @@ class Job:
 
 class Orchestrator:
     def __init__(self, cfg: Config, db: DB, pool: Pool, tools: Tools):
+        self.working: list[dict] = []  # which model is doing what right now
         self.cfg, self.db, self.pool, self.tools = cfg, db, pool, tools
         self.jobs: dict[str, Job] = {}
         self.skills = Skills(db.folder)
 
     # starting and stopping ------------------------------------------------
+    @contextlib.contextmanager
+    def at_work(self, model: str, role: str, user: dict):
+        """Shown on the Team page while a model works."""
+        entry = {"model": model, "role": role, "part": PART.get(), "user": user["id"], "since": time.time()}
+        self.working.append(entry)
+        try:
+            yield
+        finally:
+            self.working.remove(entry)
+
     def start(self, chat_id: str, user: dict, question: str, mode: str, challenge: bool = False) -> Job:
         job = Job(chat_id, user, question, mode, challenge)
         self.jobs[chat_id] = job
@@ -338,7 +354,8 @@ class Question:
                 provider, tag = self.cfg.models[name]["provider"], self.pool.key_tag(found[0])
                 # A service with no free slot steps back too, so a close second can answer instead of waiting.
                 place[name] += self.pool.penalty(tag, name) + 3 * self.pool.slot(tag, provider).locked()
-        names.sort(key=place.get)
+        last = self.cfg.backups(role)  # a model on this computer stays behind every online one, however they are doing
+        names.sort(key=lambda n: (n in last, place[n]))
         if self.private:
             names = [n for n in names if self.cfg.providers[self.cfg.models[n]["provider"]].get("private")]
         return names
@@ -370,12 +387,16 @@ class Question:
         """Try the models of a role in order until one answers."""
         reasons: dict[str, str] = {}
         dead, shortened = set(avoid or ()), False
+        down, backups = set(), self.cfg.backups(role)
         for attempt in range(4):
-            waits, too_small, tried = [], [], set()
+            waits, too_small, tried, busy = [], [], set(), False
             # Ranked again after every failure: meanwhile the next service may have filled up and another become free.
-            while name := next((n for n in self.candidates(role) if n not in dead and n not in tried), None):
+            while name := next((n for n in self.candidates(role) if n not in dead and n not in tried
+                                    and self.cfg.models[n]["provider"] not in down), None):
                 tried.add(name)
                 provider = self.cfg.models[name]["provider"]
+                if name in backups and busy and attempt == 0:
+                    continue  # a full minute limit passes soon, and the online model's answer is worth that wait
                 found = self.key_for(provider)
                 label = self.cfg.models[name].get("name", name)
                 if found is None:
@@ -385,7 +406,8 @@ class Question:
                 tag = self.pool.key_tag(key)
                 try:
                     hurry = self.hurry(role, name, dead, messages)
-                    text, cut = await self._talk(name, key, shared, messages, tools, on_text, on_model, reserve, hurry)
+                    with self.boss.at_work(name, role, self.job.user):
+                        text, cut = await self._talk(name, key, shared, messages, tools, on_text, on_model, reserve, hurry)
                     self.models_used.append(label)
                     return Reply(text, name, cut)
                 except ModelError as e:
@@ -397,9 +419,12 @@ class Question:
                             too_small.append(name)
                         elif e.wait <= 65:
                             waits.append(e.wait)
+                            busy = busy or str(e).startswith("busy")
                     elif e.bad_request:
                         dead.add(name)
                     else:
+                        if isinstance(e, Unreachable):
+                            down.add(provider)
                         self.pool.learn(tag, name, False)
                         self.pool.rest(tag, provider if e.whole_provider else "model:" + name, e.wait, str(e))
             if too_small and not shortened and not self.hands_over and (attempt >= 2 or not waits):
@@ -432,6 +457,8 @@ class Question:
         """Silent seconds before moving on to the next model. None, so full patience, when no other model could take over."""
         tokens = estimate_tokens(messages)
         for other in self.candidates(role):
+            if other in self.cfg.backups(role):
+                continue  # far slower, so it's no reason to give up on an online model early
             found = self.key_for(self.cfg.models[other]["provider"])
             if other != name and other not in dead and found and not self.pool.blocked(self.pool.key_tag(found[0]), other, tokens):
                 return self.cfg.models[name].get("switch_after_seconds", self.cfg.setting("switch_after_seconds"))
@@ -779,6 +806,7 @@ class Question:
         async def on_model(label):
             await self.update(task, status="working", model=label)
 
+        PART.set(task["title"])  # every part runs in an asyncio task of its own, so this stays within the part
         content = task["instructions"]
         for need in task["needs"]:
             content += f"\n\n--- Result of “{by_id[need]['title']}” ---\n{by_id[need]['output'][:14000]}"

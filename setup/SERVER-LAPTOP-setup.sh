@@ -68,17 +68,18 @@ esac
 echo "This sets up this laptop as your Swarmer server. Each step is a question, and n skips it."
 
 # Mint and Ubuntu leave out a small part of Python that Swarmer needs for its own folder of packages.
-if [ ! -x venv/bin/python ] && ! python3 -c 'import ensurepip' 2>/dev/null; then
+if ! venv/bin/python -m pip --version >/dev/null 2>&1 && ! python3 -c 'import ensurepip' 2>/dev/null; then
   if ask "First: install the missing Python part (python3-venv)? Needs your password and internet."; then
     { sudo apt-get update -q && sudo apt-get install -y python3-venv; } || failed
   fi
 fi
 
-if ask "1 of 4. Start Swarmer with this computer, and again if it ever stops?"; then bash install-service.sh || failed; fi
+if ask "1 of 5. Start Swarmer with this computer, and again if it ever stops?"; then bash install-service.sh || failed; fi
 
 if [ -e "$LID" ]; then
-  echo; echo "2 of 4. It already stays on with the lid closed."
-elif ask "2 of 4. Keep running with the lid closed? Needs your password. Keep it somewhere air can reach it."; then
+  echo; echo "2 of 5. It already stays on with the lid closed."
+  if xfce; then set_xfce logind-handle-lid-switch bool true || failed; fi
+elif ask "2 of 5. Keep running with the lid closed? Needs your password. Keep it somewhere air can reach it."; then
   if sudo mkdir -p "$(dirname "$LID")" && sudo tee "$LID" >/dev/null <<'CONF'
 # Made by Swarmer's SERVER-LAPTOP-setup.sh. Delete this file to go back to the usual lid setting.
 [Login]
@@ -102,10 +103,10 @@ if [ -r "$CPU/scaling_available_governors" ]; then
   fi
 fi
 if [ -z "$best" ]; then
-  echo; echo "3 of 4. This processor offers no better power setting, so there's nothing to change."
+  echo; echo "3 of 5. This processor offers no better power setting, so there's nothing to change."
 elif [ -e "$POWER" ] || [ "$(cat "$CPU/scaling_governor")" = "$best" ]; then
-  echo; echo "3 of 4. The processor already saves power ($best)."
-elif ask "3 of 4. Let the processor slow down when there's nothing to do ($best)? Needs your password."; then
+  echo; echo "3 of 5. The processor already saves power ($best)."
+elif ask "3 of 5. Let the processor slow down when there's nothing to do ($best)? Needs your password."; then
   if sudo tee "$POWER" >/dev/null <<UNIT
 [Unit]
 Description=Save power while Swarmer waits
@@ -123,11 +124,22 @@ UNIT
 fi
 
 if ! xfce; then
-  echo; echo "4 of 4. To turn the screen off by itself, use Power settings on this laptop."
+  echo; echo "4 of 5. To turn the screen off by itself, use Power settings on this laptop."
 elif [ -e "$SAVED/dpms-on-ac-off" ]; then
-  echo; echo "4 of 4. The screen already turns off by itself."
-elif ask "4 of 4. Turn the screen off after 5 minutes without use?"; then
+  echo; echo "4 of 5. The screen already turns off by itself."
+elif ask "4 of 5. Turn the screen off after 5 minutes without use?"; then
   { set_xfce dpms-enabled bool true && set_xfce dpms-on-ac-sleep uint 5 && set_xfce dpms-on-ac-off uint 6; } || failed
+fi
+
+# The backup model. Ollama's own installer adds a system service, so it starts with the laptop.
+if command -v ollama >/dev/null; then
+  echo; echo "5 of 5. Ollama is already installed. Download a backup model in Swarmer: Settings, Team."
+elif ask "5 of 5. Install Ollama, for a backup model that works without internet? It downloads ollama.com/install.sh and runs it, and needs your password."; then
+  installer=$(mktemp)
+  if { command -v curl >/dev/null || sudo apt-get install -y curl; } && curl -fsSL https://ollama.com/install.sh -o "$installer" && sh "$installer"; then
+    echo "Now download a model in Swarmer: Settings, Team, A backup on this computer."
+  else failed; fi
+  rm -f "$installer"
 fi
 
 echo

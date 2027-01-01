@@ -32,6 +32,10 @@ class Full(ModelError):
     """The model has no room now. `wait` is how long until it may have some. Not the model's fault."""
 
 
+class Unreachable(ModelError):
+    """No connection to the service at all, so its other models can't be reached either."""
+
+
 class NoModelLeft(Exception):
     pass
 
@@ -239,7 +243,7 @@ class Pool:
         base = self.cfg.base_url(model["provider"])
         prov = self.cfg.providers[model["provider"]]
         body = {"model": model["id"], "messages": messages, "stream": True,
-                "max_tokens": limit or int(model.get("max_tokens", 8000)), **model.get("params", {})}
+                prov.get("limit_field", "max_tokens"): limit or int(model.get("max_tokens", 8000)), **model.get("params", {})}
         if tools:
             body["tools"] = tools
         headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -292,6 +296,8 @@ class Pool:
                                 yield "restart", ""
                             if piece:
                                 yield "text", piece
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            raise Unreachable("could not be reached", wait=30)
         except (httpx.TimeoutException, asyncio.TimeoutError):
             raise ModelError("took too long to answer", wait=60)
         except httpx.HTTPError:
@@ -371,7 +377,8 @@ class Pool:
     async def try_model(self, provider: str, key: str, model: str) -> tuple[bool, bool, str]:
         """(works, can use plugins, what to tell the owner), from one or two very short questions."""
         label = self.cfg.providers[provider].get("label", provider)
-        ask = {"model": model, "messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 200, "stream": True}  # asked the way real questions are
+        ask = {"model": model, "messages": [{"role": "user", "content": "Say ok."}],
+               self.cfg.providers[provider].get("limit_field", "max_tokens"): 200, "stream": True}  # asked the way real questions are
         tool = {"type": "function", "function": {"name": "clock", "description": "The time now.",
                                                  "parameters": {"type": "object", "properties": {}}}}
         slow = float(self.cfg.providers[provider].get("timeout", 120))
@@ -408,7 +415,8 @@ class Pool:
         for name, m in list(models.items())[:3]:
             self.book(self.key_tag(key), name, 20, user_id, False)
             r = await self.http.post(self.cfg.base_url(provider) + "/chat/completions", **ask, json={
-                "model": m["id"], "messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 5})
+                "model": m["id"], "messages": [{"role": "user", "content": "Say ok."}],
+                self.cfg.providers[provider].get("limit_field", "max_tokens"): 5})
             if r.status_code in (200, 429):  # 429: the key is fine, its free limit is used up for now
                 return None
             if self._error(r, r.text).whole_provider:

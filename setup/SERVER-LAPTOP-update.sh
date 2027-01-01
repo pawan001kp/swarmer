@@ -18,7 +18,8 @@ git pull --ff-only || stop "The new version couldn't be downloaded. The reason i
 running=
 if systemctl --user is-active --quiet swarm 2>/dev/null; then running=yes; systemctl --user stop swarm; fi
 if [ -d data ]; then  # copied while Swarmer is stopped, so the copy is complete. Only the last one is kept
-  rm -rf data-before-update && cp -a data data-before-update && chmod 700 data-before-update && echo "Copied data to data-before-update."
+  rm -rf data-before-update && cp -a data data-before-update && chmod 700 data-before-update && echo "Copied data to data-before-update." ||
+    echo "Warning: your data couldn't be copied first. Is the disk full? The update goes on, and data itself isn't touched."
 fi
 if ! ./start.sh --install-only; then
   echo "The new version couldn't be installed, so the old one is put back."

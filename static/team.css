@@ -31,3 +31,9 @@
   .t-count { display: grid; grid-template-columns: repeat(4, 1fr); }
   .t-jobs > div { grid-template-columns: 1fr 1fr; gap: 0 .6rem; }
 }
+
+.settings progress { width: min(100%, 34rem); height: 8px; accent-color: var(--cyan); }
+.t-state { font-weight: 600; }
+.t-card.busy { border-color: var(--c); }
+.t-card.busy .t-state { color: var(--c); }
+.t-work:empty { display: none; }

@@ -67,6 +67,16 @@ def run(tmp_path):
 
 
 def gone(pid):
+    if os.name == "nt":  # os.kill(pid, 0) means Ctrl + C there
+        import ctypes
+        kernel, code = ctypes.WinDLL("kernel32"), ctypes.c_ulong()
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(kernel.OpenProcess(0x1000, False, pid))
+        if not handle:
+            return True
+        kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel.CloseHandle(handle)
+        return code.value != 259  # still active
     try:
         return Path(f"/proc/{pid}/stat").read_text().split(") ")[-1][0] == "Z"
     except OSError:

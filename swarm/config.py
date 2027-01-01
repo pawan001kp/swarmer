@@ -140,6 +140,10 @@ class Config:
         """Kinds of worker the owner added: name -> about, instructions, like, model."""
         return self._raw.get("agents", {})
 
+    def backups(self, role: str) -> set:
+        """Models on this computer that answer for a role only when nothing else can."""
+        return self._raw.get("backups", {}).get(role, set())
+
     def setting(self, name: str):
         return self._raw.get("settings", {}).get(name, DEFAULT_SETTINGS[name])
 

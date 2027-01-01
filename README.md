@@ -12,10 +12,10 @@ Swarmer is an AI server you run on your own computer and open in the browser, fr
 
 You need [Python](https://www.python.org/downloads/) 3.10 or newer, about 300 MB of disk space, and an internet connection. You don't need to know how to program.
 
-**1. Download Swarmer.** On this project's GitHub page, choose **Code**, then **Download ZIP**, and extract the ZIP. Or, with Git (replace `YOUR-USERNAME` with the account in this page's address):
+**1. Download Swarmer.** On this project's GitHub page, choose **Code**, then **Download ZIP**, and extract the ZIP. Or, with Git:
 
 ```
-git clone https://github.com/YOUR-USERNAME/swarmer.git
+git clone https://github.com/pawan001kp/swarmer.git
 ```
 
 **2. Start it.**
@@ -57,7 +57,7 @@ On a fresh Linux Mint or Ubuntu, open a terminal and run these one at a time:
 
 ```
 sudo apt install git
-git clone https://github.com/YOUR-USERNAME/swarmer.git
+git clone https://github.com/pawan001kp/swarmer.git
 cd swarmer
 bash setup/SERVER-LAPTOP-setup.sh
 ```
@@ -129,9 +129,10 @@ The answers change the tone, length and language of replies, which models come f
 
 Settings, **Team** shows everyone who works for you, like the staff of a small company: the manager who splits the work, the programmer, the researcher, the reviewer and the rest. Each one has a model they work on and others that cover for it. The owner can change this there, without editing files:
 
+- **AI employees.** Every connected AI has a card with its jobs, what it's working on now and how many requests it has left today.
 - **Hire an agent.** Give it a name, say what it's for and how it should work, and choose its model. From then on the manager can give it parts of a question. Start a question with `@its-name` to ask it directly.
 - **Add a model.** Choose one from a connected service, pick its jobs, and say whether it is asked first or kept as a backup. Swarmer tries it once before adding it.
-- **Add an AI service.** Any service with an OpenAI-compatible address works, including one on another computer at home.
+- **Add an AI service.** Pick one such as OpenAI, Claude, DeepSeek or Mistral and paste its key. Any other service with an OpenAI-compatible address works too, including one on another computer at home.
 - **Team size.** From 2 to 8 agents can work on one question. More of them use up free limits faster.
 
 All of this is kept in `data/team.json`, so an update never overwrites it. If an update removes a model you were using, that entry is skipped and the page says so.
@@ -146,7 +147,9 @@ venv/bin/python manage.py check
 
 On Windows it is `venv\Scripts\python manage.py check`. Missing models are skipped, so one or two are no problem.
 
-To use a model on your own computer, install [Ollama](https://ollama.com) and run `ollama pull qwen2.5-coder:1.5b`. It works without internet, but it is small and much weaker than the others.
+### A backup model on your own computer
+
+Install [Ollama](https://ollama.com) (the server laptop's setup script offers this), then open Settings, **Team**, **A backup on this computer** and choose a model to download. It joins the end of every worker's list, so it answers only when no online service can, even without internet. It is small, slow on an old laptop and much weaker than the others, so it doesn't plan or check work. With 8 GB of memory, stay under about 3 GB.
 
 ## Privacy
 

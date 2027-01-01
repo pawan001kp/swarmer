@@ -126,7 +126,8 @@ def overlay(base: dict, team: dict) -> tuple[dict, list[str]]:
                 "label": one_line(p.get("label"), 40) or name, "base_url": check_address(str(p.get("base_url"))),
                 "key_env": f"SWARM_KEY_{name.upper().replace('-', '_')}" if p.get("needs_key", True) else None,
                 "parallel": 3, "private": bool(p.get("private")), "timeout": 600 if not p.get("needs_key", True) else 120,
-                "added": True, "why": "You added this service."}
+                "added": True, "why": "You added this service.",
+                **({"limit_field": "max_completion_tokens"} if urlsplit(str(p.get("base_url"))).hostname == "api.openai.com" else {})}
         except TeamError as e:
             notes.append(f"{name}: {e}")
     for name, m in team["models"].items():
@@ -138,6 +139,8 @@ def overlay(base: dict, team: dict) -> tuple[dict, list[str]]:
             models[name]["good_for"] = m["good_for"]
         if m.get("tools") is False:
             models[name]["tools"] = False
+        if m.get("backup"):  # a model on this computer is slow, so it gets short answers and plenty of time
+            models[name].update(backup=True, max_tokens=1500, switch_after_seconds=600)
         for job in m.get("jobs") if isinstance(m.get("jobs"), list) else []:
             if job in JOBS and name not in roles.get(job, [name]):
                 roles[job].insert(0 if m.get("first") else len(roles[job]), name)
@@ -154,9 +157,19 @@ def overlay(base: dict, team: dict) -> tuple[dict, list[str]]:
         roles[name] = list(dict.fromkeys([*favourite, *roles[like]]))
         agents[name] = {"about": one_line(a["about"], 200), "instructions": str(a.get("instructions") or "").strip()[:4000],
                         "like": like, "model": favourite[0] if favourite else None}
+    # Not for planning or checking: a small model does both badly, and without them one model simply answers.
+    backups = {}
+    for name in [n for n, m in models.items() if m.get("backup")]:
+        for role in roles:
+            if role not in ("planner", "checker", "private") and name not in roles[role]:
+                roles[role].append(name)
+                backups.setdefault(role, set()).add(name)
+                # The same model may be in models.json too. It steps back with its twin.
+                backups[role].update(n for n in roles[role] if (models[n]["provider"], models[n]["id"]) == (models[name]["provider"], models[name]["id"])
+                                     and n in base["models"])
     settings = dict(base.get("settings", {}))
     if isinstance(team.get("parts"), int) and not isinstance(team["parts"], bool):
         settings["max_tasks"] = min(8, max(2, team["parts"]))
         # Room for each part, a check or a second try for each, the plan and the combining.
         settings["max_calls_per_question"] = max(int(settings.get("max_calls_per_question", 14)), 2 * settings["max_tasks"] + 4)
-    return {**base, "providers": providers, "models": models, "roles": roles, "agents": agents, "settings": settings}, notes
+    return {**base, "providers": providers, "models": models, "roles": roles, "agents": agents, "backups": backups, "settings": settings}, notes

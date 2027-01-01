@@ -1,6 +1,7 @@
 """The plugins for facts, dates, units and tables. The websites are played by mocks, so no test goes online."""
 import asyncio
 import json
+import sys
 import time
 from datetime import date, timedelta
 from types import SimpleNamespace
@@ -292,7 +293,10 @@ def test_table_only_sees_the_persons_own_files(tmp_path):
     secret.write_text("SECRET\n1\n")
     mine = tmp_path / "mine"
     mine.mkdir()
-    (mine / "link.csv").symlink_to(secret)
+    try:
+        (mine / "link.csv").symlink_to(secret)
+    except OSError:  # Windows only lets administrators make links. The other names are still tested
+        assert sys.platform == "win32"
     csv_file(mine, "a\n1\n")
     for name in ("../secret.csv", str(secret), "link.csv", "..", "", None, "a.csv/../../secret.csv"):
         text = use("table", files=mine, name=name)[0]

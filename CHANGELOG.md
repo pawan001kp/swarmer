@@ -3,6 +3,8 @@
 ## 1.2.0, not released yet
 
 **New**
+- A backup on this computer: download a local model in Settings, Team, and it answers when every online service fails.
+- Common AI services can be added with only a key.
 - A new name, Swarmer (it was Swarm), and a logo: a bee whose stripes make an S. File and setting names with "swarm" in them stay as they were, so nothing you have breaks.
 - Your phone and laptop stay in step: a question, an answer or a star on one appears on the other by itself.
 - A new look: a black canvas where every model has its own card and you can read what it's writing while it writes. Drag to move, scroll or use the buttons to zoom. Light is still there, in Settings, under Account.
